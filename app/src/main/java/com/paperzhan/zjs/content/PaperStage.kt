@@ -9,6 +9,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelEntity
+import com.pico.spatial.core.ecs.DirectionalLightComponent
+import com.pico.spatial.core.ecs.PointLightComponent
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.resource.BlendingMode
 import com.pico.spatial.core.ecs.resource.MeshResource
@@ -31,20 +33,41 @@ import kotlinx.coroutines.withContext
  */
 private const val HUD_ID = "paper_hud"
 
-/** 纸城缩放：42 单位宽的城市 → 约 59 厘米的桌面沙盘 */
-private const val CITY_SCALE = 0.014f
-private const val CITY_Y = -0.10f
+/** 纸城缩放：42 单位宽的城市 → 约 1.09 米的案头沙盘（原来 0.588 米，实机看只有一条纸带） */
+private const val CITY_SCALE = 0.026f
+private const val CITY_Y = -0.075f
 
-/** 纸面战场（地图表面）在世界坐标里的高度，纸将站在这里 */
-private const val GROUND_Y = -0.0916f
+/** 纸面战场（地图表面）在世界坐标里的高度，纸将站在这里。
+ *  城模型里地面在自身坐标 y=0.6，乘 0.026 得 0.0156，相对 CITY_Y 偏移 */
+private const val GROUND_Y = -0.0594f
 
-/** 纸将的体量：按城市比例 2.4/42，再放大一点保证在沙盘上看得清 */
-private const val GENERAL_SCALE = 0.52f
-private const val PLAYER_X = -0.132f
-private const val ENEMY_X = 0.132f
+/** 纸将的体量：放大到约 10 厘米高，在沙盘上能看清抬手与受击 */
+private const val GENERAL_SCALE = 1.6f
+private const val PLAYER_X = -0.245f
+private const val ENEMY_X = 0.245f
 
-private const val HUD_Y = 0.20f
-private const val HUD_SCALE = 0.72f
+/** 纸墙离城中轴的距离：跟着纸城一起放大 */
+private const val WALL_X = 0.115f
+
+/** 世界空间血条的基准高度：纸城檐口上方一指 */
+private const val BARS_Y = 0.125f
+
+/** 灯光强度：主光弱一点当"天光"，点光近身补亮纸将与屋檐 */
+private const val KEY_INTENSITY = 1.1f
+private const val FILL_INTENSITY = 0.55f
+
+/** 一次性排查开关：临时不挂纸城，用来确认那块"同心圆背景板"到底是谁画的 */
+private const val HIDE_CITY_FOR_PROBE = false
+
+/** 6.1.9 的 AttachmentPanel 在 volumetric 容器里整块不显示，HUD 全部改成 3D，这里默认关掉 */
+private const val HIDE_HUD_FOR_PROBE = true
+
+/** 标题牌 / 提示牌：横向纸牌，贴在纸城上方与前方 */
+private const val TITLE_W = 0.34f
+private const val TITLE_Y = 0.335f
+private const val HINT_W = 0.44f
+private const val HINT_Y = -0.175f
+private const val PLATE_Z = 0.06f
 
 
 private class StageRefs {
@@ -52,6 +75,7 @@ private class StageRefs {
     var player: PaperGeneral? = null
     var enemy: PaperGeneral? = null
     var walls: PaperWalls? = null
+    var bars: PaperBars? = null
     var lastRound: Int = 0
     var lastNs: Long = 0L
 }
@@ -62,33 +86,25 @@ fun PaperStage(modifier: Modifier = Modifier) {
     val refs = remember { StageRefs() }
     var frame by remember { mutableStateOf(0) }
 
-    // 逻辑 30Hz 单独跑：渲染帧率由 SDK 决定，战斗判定不吃渲染帧
-    LaunchedEffect(Unit) {
-        var last = 0L
-        while (true) {
-            val now = System.nanoTime()
-            val dt = if (last == 0L) 0.016f else ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f)
-            last = now
-            duel.tick(dt)
-            frame++
-            delay(33)
-        }
-    }
+    // 逻辑不再挂在 Compose 的 LaunchedEffect 上：2D 内容不显示时它不一定被驱动。
+    // tick 交给 SpatialView 的 update 回调（每帧一次），手柄监听在 initial 里起。
 
     SpatialView(
         modifier = modifier,
 
         attachments = {
-            AttachmentPanel(id = HUD_ID) {
-                PaperHud(
-                    duel = duel,
-                    frame = frame,
-                    onAttack = { duel.attack() },
-                    onGuard = { duel.guard() },
-                    onDodge = { duel.dodge() },
-                    onSpecial = { duel.special() },
-                    onRestart = { duel.restart() },
-                )
+            if (!HIDE_HUD_FOR_PROBE) {
+                AttachmentPanel(id = HUD_ID) {
+                    PaperHud(
+                        duel = duel,
+                        frame = frame,
+                        onAttack = { duel.attack() },
+                        onGuard = { duel.guard() },
+                        onDodge = { duel.dodge() },
+                        onSpecial = { duel.special() },
+                        onRestart = { duel.restart() },
+                    )
+                }
             }
         },
 
@@ -105,6 +121,7 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 content.addEntity(this)
             }
             refs.city = city
+            if (HIDE_CITY_FOR_PROBE) city.destroy()
 
             // 我方朱红、敌方墨青；强调色用金与炭
             val player = PaperGeneral.create(
@@ -128,29 +145,95 @@ fun PaperStage(modifier: Modifier = Modifier) {
             refs.walls = PaperWalls.create(
                 addEntity = { entity -> content.addEntity(entity) },
                 groundY = GROUND_Y,
-                xA = -0.062f,
-                xB = 0.062f,
+                xA = -WALL_X,
+                xB = WALL_X,
             )
+
+            // 世界空间血条：不依赖 2D 面板，抬头就见
+            refs.bars = PaperBars.create(
+                add = { entity -> content.addEntity(entity) },
+                baseY = BARS_Y,
+            )
+
+            // 标题牌 + 操作提示牌：字都烘在纹理里，避免 2D 面板在容器里不显示的老问题
+            try {
+                content.addEntity(
+                    PaperLabel.create(
+                        asset = "asset://ui/plate_title.png",
+                        width = TITLE_W,
+                        height = TITLE_W / 4f,
+                        position = Vector3(0f, TITLE_Y, PLATE_Z),
+                    )
+                )
+                content.addEntity(
+                    PaperLabel.create(
+                        asset = "asset://ui/plate_hint.png",
+                        width = HINT_W,
+                        height = HINT_W / (1024f / 300f),
+                        position = Vector3(0f, HINT_Y, 0.34f),
+                    )
+                )
+            } catch (t: Throwable) {
+                android.util.Log.e("PaperStage", "plate load failed", t)
+            }
+
+            // 灯：不加灯整个沙盘只有环境光，纸雕浮雕会读成"一块黑板"。
+            // 主光是暖白平行光（不投影，省一个 shadow pass），再补一盏近距离暖光把脸打亮。
+            val key = Entity()
+            key.components.set(
+                DirectionalLightComponent::class.java,
+                DirectionalLightComponent(Color4(1f, 0.96f, 0.90f, 1f), KEY_INTENSITY, false),
+            )
+            key.components[TransformComponent::class.java]?.setEulerAngles(EulerAngles(-42f, -28f, 0f))
+            content.addEntity(key)
+
+            val fill = Entity()
+            fill.components.set(
+                PointLightComponent::class.java,
+                PointLightComponent(Color4(1f, 0.93f, 0.84f, 1f), FILL_INTENSITY, 1.4f),
+            )
+            fill.components[TransformComponent::class.java]?.setPosition(Vector3(0.05f, 0.22f, 0.34f))
+            content.addEntity(fill)
 
             refs.lastRound = duel.round
 
-            syncScene(duel, refs)
+            // 手柄：A/扳机=进攻，握把=格挡，B/摇杆按下=闪避，X=绝技，Y=再战
+            PaperInput.start(
+                onAttack = { duel.attack() },
+                onGuard = { duel.guard() },
+                onDodge = { duel.dodge() },
+                onSpecial = { duel.special() },
+                onRestart = { duel.restart() },
+            )
+
+            syncScene(duel, refs, 0.016f)
+
+            // 真正的驱动：主线程 Handler 30Hz。2D 内容不显示时 Compose 的帧循环和
+            // SpatialView 的 update 都可能不被调用，只有这里能保证战斗在走。
+            val main = android.os.Handler(android.os.Looper.getMainLooper())
+            val ticker = object : Runnable {
+                private var last = 0L
+                override fun run() {
+                    val now = System.nanoTime()
+                    val dt = if (last == 0L) 0.033f
+                    else ((now - last) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                    last = now
+                    duel.tick(dt)
+                    syncScene(duel, refs, dt)
+                    main.postDelayed(this, 33)
+                }
+            }
+            main.post(ticker)
         },
 
-        update = { _, _ ->
-            syncScene(duel, refs)
-        },
+        update = { _, _ -> Unit },
     )
 }
 
 /** 把逻辑状态翻译成实体变换：这是整个移植里唯一"每帧要跑"的桥 */
-private fun syncScene(duel: PaperDuel, refs: StageRefs) {
+private fun syncScene(duel: PaperDuel, refs: StageRefs, dt: Float) {
     val p = refs.player ?: return
     val e = refs.enemy ?: return
-
-    val now = System.nanoTime()
-    val dt = if (refs.lastNs == 0L) 0.016f else ((now - refs.lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
-    refs.lastNs = now
 
     if (refs.lastRound != duel.round) {
         refs.lastRound = duel.round
@@ -166,6 +249,14 @@ private fun syncScene(duel: PaperDuel, refs: StageRefs) {
         hpB = duel.enemyWallHp / PaperDuel.WALL_HP,
         isBrokenB = duel.enemyWallBroken,
         dt = dt,
+    )
+
+    refs.bars?.update(
+        playerRatio = duel.playerHp / duel.playerMax,
+        enemyRatio = duel.enemyHp / duel.enemyMax,
+        timeRatio = duel.timeLeft / duel.rules.roundSeconds,
+        specialReady = duel.specialReady,
+        hide = duel.phase != PaperDuel.Phase.FIGHT,
     )
 
     val lp = duel.playerLunge
