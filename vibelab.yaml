@@ -1,0 +1,62 @@
+app:
+  id: "7718057601719631899"
+  name: 纸点江山
+  slogan: 折纸为将，以武会友 —— 书桌上的一场纸雕三国
+  description: |
+    【PICO Space Program 参赛作品】
+
+    深夜书房，桌上摊着一张没做完的手工纸地图。灯只照桌面，你拨了拨纸做的关羽，他站了起来。
+
+    纸点江山是一款国风纸雕微缩沙盘对打游戏：整座城池只有 1.6 米见方，摆在你的书桌上，是你伸手就能盖住的一座城。
+
+    核心玩法
+    · 五名纸将：关羽、赵云、张飞、吕布、岳飞，各有筋骨与绝技，开局五选一
+    · 三兵三将：双方各带三名纸兵推中路，武将从侧翼找角度，是"卡位"也是"挡刀"
+    · 90 秒一局：打得完一轮完整的"试探—交换—破纸—绝技—决胜"
+    · 绝技 8 秒冷却：一局约十一次机会，"现在放还是留着破墙"是核心决策
+
+    最特别的地方：血量是看得见的建筑
+    五面纸墙每面 32 点耐久，挨一次重击掉 18 点——两刀破一面。墙一旦打穿，会在 0.55 秒内被"按扁"到原高的 6%，12 片纸屑沿受击方向飞散、落地反弹，2.8 秒后开始收缩。你不用读血条，看那面墙还在不在就知道局势。
+
+    为什么是"纸"
+    全作只有 3 套材质（墨黑屋瓦 / 米白墙纸 / 朱红梁柱），纯顶点色、无贴图、无 PBR。纸的薄与硬边在 VR 里既省填充率，又比低多边形读起来更像"精致的手工"。破纸时的那一把纸屑，是我们唯一舍得花成本的地方。
+
+    舒适性
+    坐着就能玩：地图固定在 0.9 米高的桌面上，俯视即可。没有强制镜头移动，不会晕。
+
+    技术
+    PICO Spatial SDK 6.1 原生渲染（非 WebView 套壳）；静态城池为自研 glTF 烘焙管线导出的单文件 glb（256,432 三角面），动态纸墙共享单位盒 + 逐帧变换写入，整帧 50 个 draw call。
+  tags:
+    - 竞技娱乐
+  category: game
+  icon: assets/icon.jpg
+  landscape: assets/landscape.jpg
+  detail_images:
+    - assets/detail-1-选将备战.jpg
+    - assets/detail-2-破纸瞬间.jpg
+    - assets/detail-3-破纸落地.jpg
+    - assets/detail-4-纸境戏台.jpg
+  videos:
+    - file: assets/demo.mp4
+      cover: assets/video-cover.jpg
+version:
+  name: 1.0.0
+  notes: |
+    首个可玩版本（PICO Space Program 参赛版）。
+    · 五将可选：关羽 / 赵云 / 张飞 / 吕布 / 岳飞，数值与原 Web 版一致
+    · 90 秒单局、绝技 8 秒冷却（为 VR 体力与节奏做的两处刻意调整）
+    · 纸墙系统：32 点耐久，破墙后 0.55 秒地基塌缩 + 每面 12 片纸屑飞散
+    · 三兵 3v3 推线，纸兵卡位挡刀
+    · 手柄五键映射：攻击 / 防御 / 闪避 / 跃上左楼 / 绝技
+    · 暗室微缩沙盘取景，纸地图 1.59 米见方，坐姿可玩
+build:
+  repo_url: https://github.com/carsonche/paper-jiangshan-spatial
+  repo_visibility: public
+  tech_stack: android_spatial
+  ai_tool: Doubao Agent
+  ai_model: doubao-seed
+  features:
+    - controller_support
+  teammates:
+    - 徐晨晨
+    - 车程翔
