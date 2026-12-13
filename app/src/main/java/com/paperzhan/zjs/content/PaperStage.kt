@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.DirectionalLightComponent
+import com.pico.spatial.core.ecs.ModelComponent
 import com.pico.spatial.core.ecs.ModelEntity
 import com.pico.spatial.core.ecs.resource.BlendingMode
 import com.pico.spatial.core.ecs.resource.MeshResource
@@ -83,7 +84,7 @@ private const val FINALE_W = 0.36f
 private const val FLOAT_Y = -0.0594f + 0.155f
 private const val FLOAT_Z = 0.115f
 
-private enum class Screen { SELECT, CHAPTER, FIGHT, FINALE, ROSTER, ARMS, RECRUIT, PAUSE }
+private enum class Screen { SELECT, CHAPTER, FIGHT, FINALE, ROSTER, ARMS, RECRUIT, PAUSE, FORGE }
 
 private class StageRefs {
     var city: Entity? = null
@@ -134,6 +135,18 @@ private class StageRefs {
 
     /** 会武进度落盘：换一次进程不至于从头再来 */
     var prefs: android.content.SharedPreferences? = null
+    /** 兵器谱换装：-1 = 武将自带，否则是 PaperWeapons 的 id */
+    var weaponIndex: Int = -1
+    /** 天空三层纸雕层板（远 / 中 / 近） */
+    var sky: MutableList<ModelEntity> = ArrayList(3)
+
+    /** 自创武将（捷制）：色片 + 体量片 + 上阵牌 */
+    var forge: PaperForge? = null
+    var forgeEntry: ModelEntity? = null
+    /** 自创将背后的靠旗（旗 + 旗杆） */
+    var pennant: MutableList<ModelEntity> = ArrayList(2)
+    var custom: Boolean = false
+    var forgePreviewTimer: Float = 0f
 }
 
 @Composable
@@ -280,6 +293,22 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 add = { e -> content.addEntity(e) },
                 remove = { e -> runCatching { e.destroy() } },
             )
+            // 自创武将：五色纸袍 + 三档体量，全部做成 3D 纸片给射线点
+            refs.forge = PaperForge(add = { e -> content.addEntity(e) }).also {
+                it.show()
+                it.hide()
+            }
+            refs.forgeEntry = try {
+                PaperLabel.create(
+                    asset = "asset://ui/plate_forge.png",
+                    width = FORGE_ENTRY_W,
+                    height = FORGE_ENTRY_W * 180f / 360f,
+                    position = Vector3(FORGE_ENTRY_X, FORGE_ENTRY_Y, 0.235f),
+                ).also { content.addEntity(it) }
+            } catch (t: Throwable) {
+                android.util.Log.w("PaperStage", "forge entry failed: ${t.message}")
+                null
+            }
             // 舆图摆件：照 maps.json 的坐标用纸盒摆楼阁/茶楼/纸墙/门楼/塔
             refs.mapProps = PaperMapProps(
                 cityScale = CITY_SCALE,
@@ -290,6 +319,8 @@ fun PaperStage(modifier: Modifier = Modifier) {
             refs.prefs = ctx.getSharedPreferences("paper_jiangshan", android.content.Context.MODE_PRIVATE)
             refs.duelWins = refs.prefs?.getInt("duel_wins", 0) ?: 0
             refs.duelIndex = refs.duelWins
+            refs.weaponIndex = refs.prefs?.getInt("weapon", -1) ?: -1
+            if (refs.weaponIndex >= 0) duel.equipWeapon(refs.weaponIndex)
 
             // 手牌：四张立在沙盘前沿的纸牌，出哪张弹哪张
             refs.hand = PaperHand(add = { e -> content.addEntity(e) }).also { it.create() }
@@ -315,6 +346,8 @@ fun PaperStage(modifier: Modifier = Modifier) {
             } catch (t: Throwable) {
                 android.util.Log.e("PaperStage", "plate load failed", t)
             }
+
+            // 天空：6.1.9 无后处理 / 天空盒，纸板太像一块白墙，只用主光与补光的色温表现天色
 
             // 灯：不加灯整个沙盘只有环境光，纸雕浮雕会读成"一块黑板"。
             val key = Entity()
@@ -400,13 +433,71 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 refs.screen = if (roster) Screen.ROSTER else Screen.ARMS
                 refs.cards?.hideAll()
                 refs.hand?.setVisible(false)
-                refs.book?.open(if (roster) "page_roster_" else "page_arms_", if (roster) 4 else 3)
+                if (roster) {
+                    refs.book?.open("page_roster_", 4)
+                } else {
+                    // 兵器谱：一页一件，三十件逐件翻，翻到哪件就能装哪件
+                    refs.book?.open("plate_arm_", PaperWeapons.size,
+                        if (refs.weaponIndex >= 0) refs.weaponIndex else 0)
+                }
                 PaperSfx.play("fold", 0.8f, 1f)
             }
 
             fun closeBook() {
                 refs.book?.close()
                 backToSelect()
+            }
+
+            /** 装备当前页的兵器：伤害 / 距离 / 出手间隔 / 格挡系数全跟着变 */
+            fun equipCurrentWeapon() {
+                val idx = refs.book?.index ?: return
+                val w = PaperWeapons.at(idx)
+                refs.weaponIndex = w.id
+                duel.equipWeapon(w.id)
+                refs.prefs?.edit()?.putInt("weapon", w.id)?.apply()
+                PaperSfx.play("strike", 0.8f, 1.1f)
+                android.util.Log.i("PaperStage", "\u88c5\u5907 ${w.name}")
+                closeBook()
+            }
+
+            /** 捷制：纸将站到中间当预览，色片 / 体量片 / 上阵牌全是 3D 纸片 */
+            fun openForge() {
+                val forge = refs.forge ?: return
+                refs.screen = Screen.FORGE
+                refs.cards?.hideAll()
+                refs.hand?.setVisible(false)
+                refs.book?.close()
+                forge.show()
+                PaperSfx.play("fold", 0.8f, 1.0f)
+            }
+
+            fun closeForge() {
+                refs.forge?.hide()
+                backToSelect()
+            }
+
+            /** 上阵：甲色挂靠旗、体量改血量 / 伤害 / 出手间隔，兵器沿用兵器谱，然后直接进第一章 */
+            fun applyForge() {
+                val forge = refs.forge ?: return
+                val bulk = forge.bulk
+                refs.pennant.forEach { e -> runCatching { e.destroy() } }
+                refs.pennant.clear()
+                duel.useCustomGeneral("自创将", bulk.dmg, bulk.period, bulk.hp)
+                if (refs.weaponIndex >= 0) duel.equipWeapon(refs.weaponIndex)
+                refs.custom = true
+                refs.player?.let { g ->
+                    refs.pennant.addAll(PaperForge.attachPennant(g, forge.pennantColor(), forge.poleColor()))
+                }
+                refs.prefs?.edit()
+                    ?.putInt("forge_robe", forge.robeIndex)
+                    ?.putInt("forge_bulk", forge.bulkIndex)
+                    ?.apply()
+                PaperSfx.play("chime", 0.9f, 1.16f)
+                refs.forge?.hide()
+                refs.selected = 0
+                refs.startFight?.invoke()
+                // 捷制完直接上阵：不再停章卡（下一帧自动收牌开打）
+                refs.chapterTimer = 9f
             }
 
             /** 会武十三场：打到第几场就看第几场的牌 */
@@ -617,6 +708,20 @@ fun PaperStage(modifier: Modifier = Modifier) {
                         advanceFromResult()
                         return true
                     }
+                    id == "forge" -> {
+                        if (refs.screen != Screen.SELECT) return false
+                        openForge()
+                        return true
+                    }
+                    id == "forgeGo" -> {
+                        if (refs.screen != Screen.FORGE) return false
+                        applyForge()
+                        return true
+                    }
+                    id.startsWith("chipR") || id.startsWith("chipB") -> {
+                        if (refs.screen != Screen.FORGE) return false
+                        return refs.forge?.click(id) ?: false
+                    }
                 }
                 return false
             }
@@ -632,7 +737,8 @@ fun PaperStage(modifier: Modifier = Modifier) {
                             Screen.ROSTER -> refs.book?.turn(1)
                             Screen.RECRUIT -> startDuel(refs.duelIndex)
                             Screen.PAUSE -> resumeFight()
-                            Screen.ARMS -> Unit
+                            Screen.ARMS -> equipCurrentWeapon()
+                            Screen.FORGE -> Unit
                             Screen.FIGHT -> {
                                 if (duel.phase != PaperDuel.Phase.FIGHT) advanceFromResult()
                                 else {
@@ -655,6 +761,8 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 },
                 onDodge = {
                     when (refs.screen) {
+                        Screen.SELECT -> openForge()
+                        Screen.FORGE -> closeForge()
                         Screen.ROSTER, Screen.ARMS, Screen.RECRUIT, Screen.PAUSE -> backToSelect()
                         Screen.FINALE -> backToSelect()
                         else -> if (refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT) {
@@ -681,6 +789,7 @@ fun PaperStage(modifier: Modifier = Modifier) {
                         Screen.FINALE -> backToSelect()
                         Screen.FIGHT -> openPause()
                         Screen.PAUSE -> resumeFight()
+                        Screen.FORGE -> closeForge()
                         Screen.ROSTER, Screen.ARMS, Screen.RECRUIT -> backToSelect()
                     }
                 },
@@ -713,6 +822,7 @@ fun PaperStage(modifier: Modifier = Modifier) {
             // 开局先进选将界面
             refs.screen = Screen.SELECT
             refs.cards?.showSelect(refs.selected)
+            if (FORGE_PREVIEW) openForge()
             syncScene(duel, refs, 0.016f)
 
             // 真正的驱动：主线程 Handler 30Hz。2D 内容不显示时 Compose 的帧循环和
@@ -731,6 +841,18 @@ fun PaperStage(modifier: Modifier = Modifier) {
                         else PaperMusic.WORLD
                     )
                     PaperMusic.update(dt)
+                    // 入口牌只在选将页：靠位置收起（纸牌实体的 isVisible 不一定生效）
+                    refs.forgeEntry?.components[TransformComponent::class.java]?.setPosition(
+                        Vector3(
+                            FORGE_ENTRY_X,
+                            FORGE_ENTRY_Y + if (refs.screen == Screen.SELECT) 0f else -3f,
+                            0.235f,
+                        )
+                    )
+                    if (FORGE_PREVIEW && refs.screen == Screen.FORGE) {
+                        refs.forgePreviewTimer += dt
+                        if (refs.forgePreviewTimer > 4f) applyForge()
+                    }
                     if (refs.screen == Screen.SELECT) {
                         // 没有手柄（模拟器 / 纯手势设备）时，选将界面停 3 秒自动进第一章
                         refs.selectElapsed += dt
@@ -787,6 +909,17 @@ fun PaperStage(modifier: Modifier = Modifier) {
                         refs.cards?.targets()?.let { targets.addAll(it) }
                         refs.cards?.resultTarget()?.let { targets.add(it) }
                         refs.book?.targets()?.let { targets.addAll(it) }
+                        if (refs.screen == Screen.FORGE) refs.forge?.targets()?.let { targets.addAll(it) }
+                        if (refs.screen == Screen.SELECT && refs.forgeEntry != null) {
+                            targets.add(
+                                PaperRay.Target(
+                                    "forge",
+                                    Vector3(FORGE_ENTRY_X, FORGE_ENTRY_Y, 0.235f),
+                                    FORGE_ENTRY_W / 2f,
+                                    FORGE_ENTRY_W * 180f / 360f / 2f,
+                                )
+                            )
+                        }
                         if (refs.screen == Screen.CHAPTER && refs.chapterCard != null) {
                             targets.add(
                                 PaperRay.Target(
@@ -888,6 +1021,18 @@ private fun syncScene(duel: PaperDuel, refs: StageRefs, dt: Float) {
     val p = refs.player ?: return
     val e = refs.enemy ?: return
 
+    if (refs.screen == Screen.FORGE) {
+        // 捷制预览：纸将摆到中间，敌方先收起来
+        e.root.components[ModelComponent::class.java]?.isVisible = false
+        p.place(-0.235f, GROUND_Y + 0.115f, 0.200f, 0f)
+        p.poseAttack(0f, 1f)
+        p.poseHit(0f, 1f)
+        p.setGuardVisible(false)
+        p.setSlashVisible(false)
+        return
+    }
+    e.root.components[ModelComponent::class.java]?.isVisible = true
+
     if (refs.lastRound != duel.round) {
         refs.lastRound = duel.round
         p.standUp(PLAYER_FACE)
@@ -963,3 +1108,11 @@ private fun syncScene(duel: PaperDuel, refs: StageRefs, dt: Float) {
 
 private const val PLAYER_FACE = 90f
 private const val ENEMY_FACE = -90f
+
+/** 选将页顶部的「自创武将」入口牌 */
+private const val FORGE_ENTRY_W = 0.110f
+private const val FORGE_ENTRY_X = 0f
+private const val FORGE_ENTRY_Y = 0.128f
+
+/** 临时验证开关：直接进捷制界面，四秒后自动上阵 */
+private const val FORGE_PREVIEW = false

@@ -84,17 +84,54 @@ class PaperDuel(
 
     val playerName: String get() = playerHero.name
     val enemyName: String get() = enemyHero.name
-    val playerWeapon: String get() = playerHero.weapon
+    val playerWeapon: String get() = weapon?.name ?: playerHero.weapon
     val tierLabel: String get() = brain.label
 
-    /** 伤害：原版按兵器浮动；VR 手感用固定值 */
-    private val baseDamage: Float get() = if (rules.weaponDamage) playerHero.damage else rules.flatDamage
-    /** 格挡系数：原版各将 .25；VR 手感统一 .18 */
-    private val guardMul: Float get() = if (rules.useHeroGuardFactor) playerHero.guardFactor else rules.guardFactorFixed
+    /** 兵器谱换装：-1 = 用武将自带数值，>=0 = 用换上的那件兵器 */
+    var weaponIndex: Int = -1
+        private set
 
-    val playerMax = MAX_HP
+    fun equipWeapon(index: Int) {
+        weaponIndex = if (index < 0) -1 else PaperWeapons.at(index).id
+    }
+
+    private val weapon: PaperWeapons.Weapon?
+        get() = if (weaponIndex >= 0) PaperWeapons.at(weaponIndex) else null
+
+    /** 伤害：原版按兵器浮动；VR 手感用固定值 */
+    private val baseDamage: Float
+        get() = (weapon?.damage ?: if (rules.weaponDamage) playerHero.damage else rules.flatDamage) * dmgScale
+    /** 出手间隔：换了重兵就慢，换轻剑就快 */
+    private val playerPeriod: Float get() = (weapon?.period ?: playerHero.period) * periodScale
+    val playerReach: Float get() = weapon?.reach ?: playerHero.reach
+    val playerKnock: Float get() = weapon?.knock ?: 0f
+    /** 格挡系数：原版各将 .25；VR 手感统一 .18 */
+    private val guardMul: Float
+        get() = weapon?.guardFactor ?: if (rules.useHeroGuardFactor) playerHero.guardFactor else rules.guardFactorFixed
+
+    /** 自创武将的血量倍率（体量：轻捷 .90 / 标准 1.0 / 厚重 1.15） */
+    var hpScale: Float = 1f
+        private set
+    var dmgScale: Float = 1f
+        private set
+    var periodScale: Float = 1f
+        private set
+
+    val playerMax: Float get() = MAX_HP * hpScale
     var enemyMax: Float = brain.hp; private set
     var playerHp = MAX_HP; private set
+
+    /**
+     * 自创武将上阵：名字、伤害、出手间隔、血量倍率全换，
+     * 武器仍然走兵器谱（equipWeapon），所以两套可以叠加。
+     */
+    fun useCustomGeneral(name: String, damage: Float, period: Float, hp: Float) {
+        hpScale = hp.coerceIn(0.5f, 2f)
+        dmgScale = damage.coerceIn(0.5f, 2f)
+        periodScale = period.coerceIn(0.5f, 2f)
+        playerHero = Hero(name, "纸刀", 13f, 2.6f, 0.80f, 0.25f)
+        playerHp = playerMax
+    }
     var enemyHp = brain.hp; private set
     /** 本场时长：剧情章节会覆盖（原版每章 120 秒） */
     var roundSeconds: Float = rules.roundSeconds; private set
@@ -219,7 +256,7 @@ class PaperDuel(
     // ------------------------------------------------------------------
     fun attack() {
         if (phase != Phase.FIGHT || attackCd > 0f || guardActive || dodgeTimer > 0f) return
-        attackCd = playerHero.period
+        attackCd = playerPeriod
         playerLunge = 1f
         slashFx = 1f
         emit(Kind.SPECIAL)          // 挥刀声
@@ -353,7 +390,7 @@ class PaperDuel(
     }
 
     private fun resetRound() {
-        playerHp = MAX_HP; enemyHp = enemyMax
+        playerHp = playerMax; enemyHp = enemyMax
         playerWallHp = WALL_HP; enemyWallHp = WALL_HP
         timeLeft = roundSeconds
         phase = Phase.FIGHT
