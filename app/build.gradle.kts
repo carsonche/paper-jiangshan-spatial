@@ -12,8 +12,8 @@ android {
         applicationId = "com.paperzhan.zjs"
         minSdk = 35
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 3
+        versionName = "1.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters.add("arm64-v8a") }
@@ -37,6 +37,11 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+
+    // SoundPool 要用 openFd 读 assets，wav 不能被打进压缩包
+    androidResources {
+        noCompress += "wav"
     }
 }
 

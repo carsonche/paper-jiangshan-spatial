@@ -4,10 +4,12 @@ import com.pico.spatial.core.ecs.ModelComponent
 import com.pico.spatial.core.ecs.ModelEntity
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.resource.BlendingMode
+import com.pico.spatial.core.ecs.resource.MeshInstancesResource
 import com.pico.spatial.core.ecs.resource.MeshResource
 import com.pico.spatial.core.ecs.resource.PhysicallyBasedMaterial
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.EulerAngles
+import com.pico.spatial.core.math.Transform
 import com.pico.spatial.core.math.Vector3
 import kotlin.math.cos
 import kotlin.math.max
@@ -16,17 +18,16 @@ import kotlin.math.sin
 /**
  * 两面纸墙 + 地基 + 纸屑。
  *
- * 6.3 版曾把所有纸片烘进两份动态 RawMesh（每帧重写顶点缓冲），把 24 个 draw call 压到 2 个。
- * 但 RawMesh 是 6.3 才开放的接口，本工程的运行环境（PICO OS 6.1 镜像 / 真机 6.1 运行时）
- * 上不存在，会直接 NoSuchFieldError 崩掉，所以这里退回 6.1 通用写法：
+ * 6.1.9 没有 RawMesh（6.3 才开放），但仍然有 GPU 实例化：
+ * `ModelComponent.meshInstances` + `MeshInstancesResource`。
+ * 所以这里把 50 个纸片压成 3 个绘制批次：
  *
- *   · 一份共享的单位盒网格（MeshResource.createBox 1×1×1）+ 2 种材质
- *   · 每个纸片 = 1 个 ModelEntity，靠 TransformComponent 摆位置/欧拉角/缩放
- *   · 纸片、地基、纸屑共用同一条时间轴，视觉连续感不变
+ *   · 纸折 24 片 → 1 个实体 1 个 DC（同一份单位盒 + 同一材质，24 个 instance）
+ *   · 地基 2 块   → 1 个实体 1 个 DC（2 个 instance）
+ *   · 纸屑 24 片 → 1 个实体 1 个 DC（24 个 instance）
  *
- * 总实体数：纸折 24 + 地基 2 + 纸屑 24 = 50 个，即 50 个 draw call，
- * 仍在 PICO 建议的 150 以内；后续若要回到 2 个，需把编译目标升到 SDK 6.3 并用
- * ModelComponent.meshInstances（实例化）或 RawMesh。
+ * 每帧只更新 instance 的 Transform（CPU 侧 50 次小数运算），不再有 50 个 ModelEntity。
+ * 若运行时实例化不可用（老镜像），自动回退成"每片一个实体"的老写法，效果不掉。
  */
 class PaperWalls private constructor(
     private val pieces: List<Piece>,
@@ -135,6 +136,33 @@ class PaperWalls private constructor(
         }
     }
 
+    /** 一个绘制批次：共享网格 + 材质，内部 N 个 instance */
+    private class Batch(val res: MeshInstancesResource?) {
+        private var broken = false
+
+        fun add(id: String, t: Transform) {
+            val r = res ?: return
+            if (broken) return
+            try {
+                r.add(MeshInstancesResource.Instance(id, t))
+            } catch (t2: Throwable) {
+                broken = true
+                android.util.Log.e("PaperWalls", "instance add failed, keep static", t2)
+            }
+        }
+
+        fun set(id: String, t: Transform) {
+            val r = res ?: return
+            if (broken) return
+            try {
+                r.update(id, t)
+            } catch (t2: Throwable) {
+                broken = true
+                android.util.Log.e("PaperWalls", "instance update failed, freeze batch", t2)
+            }
+        }
+    }
+
     private class Piece(
         val role: Int,
         val wall: Int,
@@ -142,10 +170,12 @@ class PaperWalls private constructor(
         val half: Vector3,
         val seed: Float,
         val outX: Float,
-        val entity: ModelEntity,
+        private val entity: ModelEntity?,
+        private val batch: Batch?,
+        private val id: String,
     ) {
         private val transform: TransformComponent? =
-            entity.components[TransformComponent::class.java]
+            entity?.components?.get(TransformComponent::class.java)
 
         var pos = home
         var vel = Vector3(0f, 0f, 0f)
@@ -156,16 +186,30 @@ class PaperWalls private constructor(
         var scale = if (role == ROLE_SCRAP) 0f else 1f
         var baseSquash = 1f
         var age = 0f
+        private var registered = false
 
-        /** 把 CPU 上解算出来的状态写回 ECS 变换 */
+        /** 把 CPU 上解算出来的状态写回：实例化走 instance transform，回退走实体 transform */
         fun apply() {
-            val t = transform ?: return
             val s = if (scale < 0.001f) 0.001f else scale
+            val sx = half.x * 2f * s
+            val sy = half.y * 2f * baseSquash * s
+            val sz = half.z * 2f * s
+
+            if (batch != null) {
+                val t = Transform(pos, EulerAngles(rx, ry, rz), Vector3(sx, sy, sz))
+                if (!registered) {
+                    registered = true
+                    batch.add(id, t)
+                } else {
+                    batch.set(id, t)
+                }
+                return
+            }
+
+            val t = transform ?: return
             t.setPosition(pos)
             t.setEulerAngles(EulerAngles(rx, ry, rz))
-            t.setScaleVector(
-                Vector3(half.x * 2f * s, half.y * 2f * baseSquash * s, half.z * 2f * s),
-            )
+            t.setScaleVector(Vector3(sx, sy, sz))
         }
 
         fun integrate(dt: Float, groundY: Float) {
@@ -203,6 +247,9 @@ class PaperWalls private constructor(
         private const val ROWS = 3
         private const val SCRAPS_PER_WALL = 12
 
+        /** 关掉就退回"每片一个实体"的老写法（50 个 DC），用于排查实例化兼容性 */
+        private const val USE_INSTANCING = true
+
         /**
          * @param addEntity 往场景挂实体的回调（content.addEntity）
          */
@@ -229,7 +276,39 @@ class PaperWalls private constructor(
                 setRoughness(0.9f)
             }
 
-            fun spawn(half: Vector3, dark: Boolean): ModelEntity {
+            /** 建一个带实例化能力的空批次实体；失败返回 null，调用方退回逐实体模式 */
+            fun newBatch(name: String, material: PhysicallyBasedMaterial): Batch {
+                if (!USE_INSTANCING) {
+                    android.util.Log.i("PaperWalls", "instancing disabled by flag, per-entity mode")
+                    return Batch(null)
+                }
+                return try {
+                    val e = ModelEntity(mesh = unitBox, material = material)
+                    val mc = e.components[ModelComponent::class.java]
+                        ?: return Batch(null)
+                    val res = MeshInstancesResource.create(name)
+                    mc.meshInstances = res
+                    e.components[TransformComponent::class.java]?.setPosition(Vector3(0f, 0f, 0f))
+                    addEntity(e)
+                    android.util.Log.i("PaperWalls", "instancing on for $name")
+                    Batch(res)
+                } catch (t: Throwable) {
+                    android.util.Log.e("PaperWalls", "instancing unavailable, fallback", t)
+                    Batch(null)
+                }
+            }
+
+            // 纸折 / 地基 共用米白纸材质 → 其实可以并成一批，但地基要单独压扁，
+            // 混在一起会互相干扰，保持两个批次更直观。
+            val plankBatch = newBatch("paper_planks", paperMaterial)
+            val baseBatch = newBatch("paper_bases", paperMaterial)
+            val scrapBatch = newBatch("paper_scraps", darkMaterial)
+
+            val useInstancing = plankBatch.res != null
+
+            /** 建一片纸：实例化模式下复用批次，否则建独立实体 */
+            fun spawn(half: Vector3, dark: Boolean, batch: Batch): Pair<ModelEntity?, Batch?> {
+                if (useInstancing) return Pair(null, batch)
                 val e = ModelEntity(
                     mesh = unitBox,
                     material = if (dark) darkMaterial else paperMaterial,
@@ -237,10 +316,11 @@ class PaperWalls private constructor(
                 e.components[TransformComponent::class.java]
                     ?.setScaleVector(Vector3(half.x * 2f, half.y * 2f, half.z * 2f))
                 addEntity(e)
-                return e
+                return Pair(e, null)
             }
 
             val pieces = ArrayList<Piece>(2 * (COLS * ROWS + 1 + SCRAPS_PER_WALL))
+            var index = 0
 
             for (wall in 0..1) {
                 val x = if (wall == 0) xA else xB
@@ -249,6 +329,7 @@ class PaperWalls private constructor(
                 for (row in 0 until ROWS) {
                     for (col in 0 until COLS) {
                         val half = Vector3(THICKNESS * 0.5f, plankH * 0.47f, plankW * 0.47f)
+                        val slot = spawn(half, dark = false, batch = plankBatch)
                         pieces += Piece(
                             role = ROLE_PLANK,
                             wall = wall,
@@ -260,7 +341,9 @@ class PaperWalls private constructor(
                             half = half,
                             seed = ((row * COLS + col) * 37 % 100) / 100f,
                             outX = outX,
-                            entity = spawn(half, dark = false),
+                            entity = slot.first,
+                            batch = slot.second,
+                            id = "p" + (index++),
                         )
                     }
                 }
@@ -268,6 +351,7 @@ class PaperWalls private constructor(
                 // 地基：一块压扁的纸垫，破时整体塌下去
                 run {
                     val half = Vector3(THICKNESS * 1.8f, 0.0022f, WALL_W * 0.55f)
+                    val slot = spawn(half, dark = false, batch = baseBatch)
                     pieces += Piece(
                         role = ROLE_BASE,
                         wall = wall,
@@ -275,7 +359,9 @@ class PaperWalls private constructor(
                         half = half,
                         seed = 0.5f,
                         outX = outX,
-                        entity = spawn(half, dark = false),
+                        entity = slot.first,
+                        batch = slot.second,
+                        id = "p" + (index++),
                     )
                 }
 
@@ -287,7 +373,8 @@ class PaperWalls private constructor(
                         0.0016f + seed * 0.0008f,
                         0.0010f + seed * 0.0009f,
                     )
-                    val piece = Piece(
+                    val slot = spawn(half, dark = true, batch = scrapBatch)
+                    pieces += Piece(
                         role = ROLE_SCRAP,
                         wall = wall,
                         home = Vector3(
@@ -298,14 +385,19 @@ class PaperWalls private constructor(
                         half = half,
                         seed = seed,
                         outX = outX,
-                        entity = spawn(half, dark = true),
+                        entity = slot.first,
+                        batch = slot.second,
+                        id = "p" + (index++),
                     )
-                    pieces += piece
                 }
             }
 
             val walls = PaperWalls(pieces, groundY)
             walls.reset()
+            android.util.Log.i(
+                "PaperWalls",
+                "walls built, instancing=" + useInstancing + ", batches=" + (if (useInstancing) 3 else pieces.size),
+            )
             return walls
         }
     }

@@ -1,4 +1,4 @@
-package com.paperzhan.zjs.content
+﻿package com.paperzhan.zjs.content
 
 import kotlin.math.max
 import kotlin.random.Random
@@ -20,11 +20,16 @@ import kotlin.random.Random
  * 未移植：三兵、建筑群与屋顶跳、20 种绝招差异、30 把兵器换装、6 张地图与剧情章节。
  */
 class PaperDuel(
-    heroIndex: Int = 0,
-    tier: Int = 1,
-    val rules: Rules = Rules.VR_HAND,
+    hero: Int = 0,
+    tier: Int = 0,
+    val rules: Rules = Rules.SHIPPED,
     private val rng: Random = Random.Default,
 ) {
+
+    /** 表现层要消费的事件：逻辑只负责"记下来"，音效/飘字由渲染层按队列播 */
+    enum class Kind { HIT_ENEMY, HIT_PLAYER, GUARD, PERFECT, DODGE, BREAK_ENEMY, BREAK_PLAYER, WIN, LOSE, SPECIAL }
+
+    data class Ev(val kind: Kind, val value: Int = 0)
 
     data class Hero(
         val name: String,
@@ -47,9 +52,27 @@ class PaperDuel(
 
     enum class Phase { FIGHT, WIN, LOSE }
 
-    private val playerHero = HEROES[heroIndex.coerceIn(0, HEROES.lastIndex)]
-    private val enemyHero = HEROES[(heroIndex + 2 + rng.nextInt(HEROES.size - 1)) % HEROES.size]
-    private val brain = if (rules.tieredEnemy) TIERS[tier.coerceIn(0, TIERS.lastIndex)] else TIER_SINGLE
+    var heroIndex: Int = hero.coerceIn(0, HEROES.lastIndex); private set
+    var tierIndex: Int = tier.coerceIn(0, TIERS.lastIndex); private set
+
+    private var playerHero = HEROES[heroIndex]
+    private var enemyHero = HEROES[(heroIndex + 2 + rng.nextInt(HEROES.size - 1)) % HEROES.size]
+    private var brain = if (rules.tieredEnemy) TIERS[tierIndex] else TIER_SINGLE
+
+    /** 渲染层每帧清空的反馈事件队列 */
+    val events = ArrayDeque<Ev>()
+
+    /** 三兵编队：双方各 3 兵，兵先互殴，兵清空后集火武将 */
+    val army = ArmyField()
+
+    /** 当前章节索引，决定双方出哪三个兵种 */
+    var chapterIndex: Int = 0
+        private set
+
+    private fun emit(kind: Kind, value: Int = 0) {
+        events.addLast(Ev(kind, value))
+        if (events.size > 24) events.removeFirst()
+    }
 
     val playerName: String get() = playerHero.name
     val enemyName: String get() = enemyHero.name
@@ -62,10 +85,12 @@ class PaperDuel(
     private val guardMul: Float get() = if (rules.useHeroGuardFactor) playerHero.guardFactor else rules.guardFactorFixed
 
     val playerMax = MAX_HP
-    val enemyMax: Float = brain.hp
+    var enemyMax: Float = brain.hp; private set
     var playerHp = MAX_HP; private set
     var enemyHp = brain.hp; private set
-    var timeLeft = rules.roundSeconds; private set
+    /** 本场时长：剧情章节会覆盖（原版每章 120 秒） */
+    var roundSeconds: Float = rules.roundSeconds; private set
+    var timeLeft = roundSeconds; private set
     var round = 1; private set
     var phase = Phase.FIGHT; private set
     var combo = 0; private set
@@ -103,6 +128,7 @@ class PaperDuel(
     private var comboLastHit = -99f
     private var elapsed = 0f
     private var parry = 0f
+    private var grace = rules.startGrace
     private var enemyCd: Float = brain.interval
     private var enemyWindup = 0f
 
@@ -152,6 +178,22 @@ class PaperDuel(
             return
         }
 
+        // 开场留白：给玩家 2 秒看清局势再让敌将起手，避免一进来就被打死
+        if (grace > 0f) {
+            grace -= dt
+            return
+        }
+
+        army.tick(dt, { d -> applyDamageToEnemy(d, false) }, { d ->
+            playerHp = max(0f, playerHp - d)
+            playerFlash = 1f
+            if (playerHp <= 0f && phase == Phase.FIGHT) {
+                phase = Phase.LOSE
+                emit(Kind.LOSE)
+                say("纸将破 · 本阵失利")
+            }
+        })
+
         if (enemyWindup > 0f) {
             enemyWindup -= dt
             if (enemyWindup <= 0f) resolveEnemyStrike()
@@ -170,11 +212,13 @@ class PaperDuel(
         attackCd = playerHero.period
         playerLunge = 1f
         slashFx = 1f
+        emit(Kind.SPECIAL)          // 挥刀声
         hitWall(forEnemy = true)
 
         // 敌将的闪避 / 格挡概率（原版 brain.dodge / brain.defend）
         if (rng.nextFloat() < brain.dodge) {
             say("$enemyName 侧身让过")
+            emit(Kind.DODGE)
             return
         }
         val guarded = rng.nextFloat() < brain.defend
@@ -184,7 +228,7 @@ class PaperDuel(
             parry = 0f
             say("反击加成 ×1.5")
         }
-        if (guarded) dmg *= guardMul
+        if (guarded) { dmg *= guardMul; emit(Kind.GUARD) }
         applyDamageToEnemy(dmg, guarded)
     }
 
@@ -203,30 +247,112 @@ class PaperDuel(
         dodgeCd = DODGE_COOLDOWN
     }
 
+    /** 当前武将绑定的绝技（原版 20 绝技的一对一映射） */
+    val skill: Arsenal.Skill get() = Arsenal.forHero(heroIndex)
+
     fun special() {
         if (phase != Phase.FIGHT || specialCd > 0f) return
+        val sk = skill
         specialCd = rules.specialCooldown
         playerLunge = 1f
         slashFx = 1f
-        say("绝技 · ${playerHero.weapon}三段斩")
-        repeat(3) {
+        say("绝技 · ${sk.name}")
+        when (sk.effect) {
+            Arsenal.Effect.HEAL -> playerHp = (playerHp + sk.value).coerceAtMost(playerMax)
+            Arsenal.Effect.SHIELD -> playerHp = (playerHp + sk.value).coerceAtMost(playerMax)
+            Arsenal.Effect.STUN -> { enemyWindup = 0f; enemyCd += sk.value }
+            Arsenal.Effect.SLOW -> enemyCd += sk.value
+            Arsenal.Effect.WEAKEN -> enemyCd += sk.value * 0.6f
+            Arsenal.Effect.BUFF -> attackCd = 0f
+            Arsenal.Effect.BURN -> applyDamageToEnemy(baseDamage * sk.value, false)
+            Arsenal.Effect.NONE -> Unit
+        }
+        repeat(sk.hits) {
             hitWall(forEnemy = true)
-            if (rng.nextFloat() >= brain.dodge) applyDamageToEnemy(baseDamage * 0.9f, false)
+            if (rng.nextFloat() >= brain.dodge) applyDamageToEnemy(baseDamage * sk.mul, false)
         }
     }
 
     fun restart() {
         round++
+        brokenCount = 0
+        resetRound()
+        say("第 $round 阵 · $playerName 对 $enemyName")
+    }
+
+    /** 换将 / 换档：整场重开 */
+    fun newMatch(heroIdx: Int, tier: Int) {
+        heroIndex = heroIdx.coerceIn(0, HEROES.lastIndex)
+        tierIndex = tier.coerceIn(0, TIERS.lastIndex)
+        playerHero = HEROES[heroIndex]
+        enemyHero = HEROES[(heroIndex + 2 + rng.nextInt(HEROES.size - 1)) % HEROES.size]
+        brain = if (rules.tieredEnemy) TIERS[tierIndex] else TIER_SINGLE
+        enemyMax = brain.hp
+        chapterIndex = 0
+        round = 1
+        resetRound()
+        events.clear()
+        log.clear()
+        say("第 $round 阵 · $playerName 对 $enemyName")
+    }
+
+    /**
+     * 剧情章节：原版 story.json 每章指定敌将、敌方血量与时长，这里照抄。
+     * @param enemyIdx 敌方将领在 HEROES 里的索引
+     * @param enemyHp 敌方血量（105 / 115 / 125 / 135 / 145 / 155）
+     * @param seconds 单章时长（原版 120 秒）
+     */
+    fun newChapter(heroIdx: Int, enemyIdx: Int, enemyHp: Float, seconds: Float, tierIdx: Int = 1, chapterIdx: Int = 0) {
+        heroIndex = heroIdx.coerceIn(0, HEROES.lastIndex)
+        tierIndex = tierIdx.coerceIn(0, TIERS.lastIndex)
+        playerHero = HEROES[heroIndex]
+        enemyHero = HEROES[enemyIdx.coerceIn(0, HEROES.lastIndex)]
+        brain = TIERS[tierIndex]
+        enemyMax = enemyHp
+        roundSeconds = seconds
+        chapterIndex = chapterIdx.coerceAtLeast(0)
+        round = 1
+        resetRound()
+        events.clear()
+        log.clear()
+        say("第 $round 阵 · $playerName 对 $enemyName")
+    }
+
+    /** 连胜推进：换一位敌将、档位提一档，我方补 25 血再战 */
+    fun nextOpponent() {
+        tierIndex = (tierIndex + 1).coerceAtMost(TIERS.lastIndex)
+        var pick = enemyHero
+        var tries = 0
+        while (tries < 8) {
+            tries++
+            val cand = HEROES[rng.nextInt(HEROES.size)]
+            if (cand.name != playerHero.name) { pick = cand; break }
+        }
+        enemyHero = pick
+        brain = if (rules.tieredEnemy) TIERS[tierIndex] else TIER_SINGLE
+        enemyMax = brain.hp
+        round++
+        val keep = (playerHp + 25f).coerceAtMost(playerMax)
+        resetRound()
+        playerHp = keep
+        say("第 $round 阵 · $enemyName 应战（$tierLabel）")
+    }
+
+    private fun resetRound() {
         playerHp = MAX_HP; enemyHp = enemyMax
         playerWallHp = WALL_HP; enemyWallHp = WALL_HP
-        timeLeft = rules.roundSeconds
+        timeLeft = roundSeconds
         phase = Phase.FIGHT
-        combo = 0; maxCombo = 0; brokenCount = 0
+        combo = 0
         attackCd = 0f; specialCd = 0f; dodgeCd = 0f; dodgeTimer = 0f
         enemyCd = brain.interval; enemyWindup = 0f
         guardActive = false; guardTime = 0f; guardUntil = 0f; parry = 0f
         comboLastHit = -99f; elapsed = 0f
-        say("第 $round 阵 · $playerName 对 $enemyName")
+        grace = rules.startGrace
+        playerFlash = 0f; enemyFlash = 0f; perfectFlash = 0f
+        playerLunge = 0f; enemyLunge = 0f; playerShake = 0f; enemyShake = 0f
+        slashFx = 0f; guardGlow = 0f
+        army.reset(chapterIndex)
     }
 
     // ------------------------------------------------------------------
@@ -236,6 +362,7 @@ class PaperDuel(
             enemyWallHp = max(0f, enemyWallHp - WALL_HIT)
             if (enemyWallHp <= 0f) {
                 brokenCount++
+                emit(Kind.BREAK_ENEMY)
                 say("纸墙折散 ×$brokenCount")
             }
         } else {
@@ -243,6 +370,7 @@ class PaperDuel(
             playerWallHp = max(0f, playerWallHp - WALL_HIT)
             if (playerWallHp <= 0f) {
                 brokenCount++
+                emit(Kind.BREAK_PLAYER)
                 say("我方纸墙折散 ×$brokenCount")
             }
         }
@@ -253,6 +381,7 @@ class PaperDuel(
         hitWall(forEnemy = false)
 
         if (dodgeTimer > 0f) {
+            emit(Kind.DODGE)
             say("闪身 · 空刀")
             enemyCd = brain.interval + 0.2f
             return
@@ -267,22 +396,26 @@ class PaperDuel(
                 parry = 3f                   // 反击窗口 3 秒
                 enemyCd = brain.interval + 0.3f
                 enemyWindup = 0f
+                emit(Kind.PERFECT)
                 say("精准格挡 · 反击就绪")
             } else {
                 dmg *= guardMul
                 playerShake = 0.4f
+                emit(Kind.GUARD)
                 say("纸盾卸力 · 吃 ${(guardMul * 100).toInt()}%")
             }
         } else {
             playerFlash = 1f
             playerShake = 1f
             combo = 0
+            emit(Kind.HIT_PLAYER, dmg.toInt())
             say("中刀 · -${dmg.toInt()}")
         }
 
         playerHp = max(0f, playerHp - dmg)
         if (playerHp <= 0f) {
             phase = Phase.LOSE
+            emit(Kind.LOSE)
             say("纸将破 · 本阵失利")
             return
         }
@@ -296,8 +429,10 @@ class PaperDuel(
         combo = if (elapsed - comboLastHit < rules.comboWindow) combo + 1 else 1
         maxCombo = max(maxCombo, combo)
         comboLastHit = elapsed
+        emit(Kind.HIT_ENEMY, dmg.toInt())
         if (enemyHp <= 0f && phase == Phase.FIGHT) {
             phase = Phase.WIN
+            emit(Kind.WIN)
             say("破纸 · $enemyName 退场")
         }
     }
@@ -319,10 +454,12 @@ class PaperDuel(
     }
 
     /**
-     * 规则开关。两套预设：
-     *  · VR_HAND    —— 上一版手感（固定 6 伤害 / 格挡 .18 / 无精准格挡 / 1.15s 连击 / 单档敌将），
-     *                  只保留你认可的 90 秒单局与 8 秒绝技冷却。
-     *  · WEB_FAITHFUL —— 完全照抄网页版 main.js。
+     * 规则开关。
+     *  · SHIPPED        —— 实际发布用：网页版 main.js 的完整规则，只保留三处经确认的改动
+     *                     （单局 90 秒、绝技 8 秒冷却、开场 2 秒静默）。
+     *  · WEB_FAITHFUL   —— 网页版原样，含默认三档敌将第一档"切磋"。
+     *  · VR_HAND        —— 早期为 VR 按键手感做的削弱版（固定 6 伤害 / 无精准格挡 /
+     *                     1.15s 连击 / 单档敌将），仅作对照保留，不再作为默认。
      */
     data class Rules(
         val roundSeconds: Float = 90f,
@@ -334,6 +471,8 @@ class PaperDuel(
         val perfectGuard: Boolean = false,
         val comboWindow: Float = 1.15f,
         val tieredEnemy: Boolean = false,
+        /** 开场静默时长：这段时间敌将不起手，玩家可以先看清 HUD 与站位 */
+        val startGrace: Float = 2.0f,
     ) {
         companion object {
             val VR_HAND = Rules()
@@ -343,6 +482,15 @@ class PaperDuel(
                 perfectGuard = true,
                 comboWindow = 3f,
                 tieredEnemy = true,
+                startGrace = 0f,
+            )
+            /** 发布档：原版规则 + 三处确认过的改动。
+             *  必须声明在 WEB_FAITHFUL 之后——companion 里是按书写顺序初始化的，
+             *  写在前面会读到 null 直接 NPE（上一版就踩了这个坑）。 */
+            val SHIPPED: Rules = WEB_FAITHFUL.copy(
+                roundSeconds = 90f,
+                specialCooldown = 8f,
+                startGrace = 2f,
             )
         }
     }
@@ -364,6 +512,10 @@ class PaperDuel(
             Hero("张飞", "丈八蛇矛", 15f, 2.2f, 0.80f, 0.25f),
             Hero("吕布", "方天画戟", 17f, 2.9f, 0.94f, 0.25f),
             Hero("岳飞", "沥泉神枪", 11f, 2.5f, 0.64f, 0.25f),
+            // 原版 generals.json 里的三章敌将，索引 5/6/7 与 story.json 的 enemy 字段对齐
+            Hero("张辽", "月牙长戟", 13f, 2.85f, 0.73f, 0.25f),
+            Hero("甘宁", "锦帆双刀", 10f, 1.95f, 0.48f, 0.25f),
+            Hero("徐晃", "开山大斧", 18f, 2.65f, 0.97f, 0.25f),
         )
 
         /** 原版 COMBAT_LEVELS：切磋 / 劲敌 / 名将 */
@@ -377,3 +529,4 @@ class PaperDuel(
         )
     }
 }
+

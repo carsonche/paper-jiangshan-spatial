@@ -1,26 +1,21 @@
 package com.paperzhan.zjs.content
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import com.pico.spatial.core.ecs.Entity
-import com.pico.spatial.core.ecs.ModelEntity
 import com.pico.spatial.core.ecs.DirectionalLightComponent
 import com.pico.spatial.core.ecs.PointLightComponent
 import com.pico.spatial.core.ecs.TransformComponent
-import com.pico.spatial.core.ecs.resource.BlendingMode
-import com.pico.spatial.core.ecs.resource.MeshResource
-import com.pico.spatial.core.ecs.resource.PhysicallyBasedMaterial
 import com.pico.spatial.core.math.EulerAngles
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.Vector3
 import com.pico.spatial.ui.foundation.content.SpatialView
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
@@ -29,11 +24,16 @@ import kotlinx.coroutines.withContext
  * 场地是网页版导出的 paper_city.glb（25.6 万面 / 17 个 draw call / 30MB），
  * 一个 Entity 全吃下来；纸将和刀光用代码现拼，一共不到 300 面。
  * 这个档次的几何量对 PICO 4 Ultra 是零压力的，真正的成本是过绘制和像素填充，
- * 所以这里刻意：全场景只有 3 种材质、没有实时阴影、没有后处理、面板一律用 2D attachment。
+ * 所以这里刻意：全场景只有 3 种材质、没有实时阴影、没有后处理、面板一律用 3D 薄片。
+ *
+ * 流程：选将（三张将牌）→ 对战 → 结算牌 → Y 换下一个对手 / A 回选将。
  */
 private const val HUD_ID = "paper_hud"
 
 /** 纸城缩放：42 单位宽的城市 → 约 1.09 米的案头沙盘（原来 0.588 米，实机看只有一条纸带） */
+// 沙盘整体：下移到桌面高度并朝观众前倾，否则平视只剩一条纸边
+private const val WORLD_Y = -0.30f
+private const val WORLD_TILT = 0f
 private const val CITY_SCALE = 0.026f
 private const val CITY_Y = -0.075f
 
@@ -50,7 +50,7 @@ private const val ENEMY_X = 0.245f
 private const val WALL_X = 0.115f
 
 /** 世界空间血条的基准高度：纸城檐口上方一指 */
-private const val BARS_Y = 0.125f
+private const val BARS_Y = -0.245f
 
 /** 灯光强度：主光弱一点当"天光"，点光近身补亮纸将与屋檐 */
 private const val KEY_INTENSITY = 1.1f
@@ -64,11 +64,16 @@ private const val HIDE_HUD_FOR_PROBE = true
 
 /** 标题牌 / 提示牌：横向纸牌，贴在纸城上方与前方 */
 private const val TITLE_W = 0.34f
-private const val TITLE_Y = 0.335f
-private const val HINT_W = 0.44f
-private const val HINT_Y = -0.175f
+private const val TITLE_Y = -0.185f
+private const val HINT_W = 0.34f
+private const val HINT_Y = -0.315f
 private const val PLATE_Z = 0.06f
 
+/** 飘字的高度：纸将头顶上方一点，不挡血条 */
+private const val FLOAT_Y = -0.0594f + 0.155f
+private const val FLOAT_Z = 0.115f
+
+private enum class Screen { SELECT, CHAPTER, FIGHT, FINALE }
 
 private class StageRefs {
     var city: Entity? = null
@@ -76,8 +81,29 @@ private class StageRefs {
     var enemy: PaperGeneral? = null
     var walls: PaperWalls? = null
     var bars: PaperBars? = null
+    var float: PaperFloatText? = null
+    var cards: PaperCards? = null
+    var hand: PaperHand? = null
+    var hint: Entity? = null
+    var troopsP: List<PaperTroops.Troop> = emptyList()
+    var troopsE: List<PaperTroops.Troop> = emptyList()
+    var startFight: (() -> Unit)? = null
+    var selectElapsed: Float = 0f
+    var demoTimer: Float = 0f
+    var demoHits: Int = 0
+    var keyLight: Entity? = null
+    var fillLight: Entity? = null
     var lastRound: Int = 0
     var lastNs: Long = 0L
+    var screen: Screen = Screen.SELECT
+    var selected: Int = 0
+    var chapter: Int = 0
+    var chapterTimer: Float = 0f
+    var resultTimer: Float = 0f
+    var chapterCard: Entity? = null
+    var beginFight: (() -> Unit)? = null
+    var advance: (() -> Unit)? = null
+    var lastPhase: PaperDuel.Phase = PaperDuel.Phase.FIGHT
 }
 
 @Composable
@@ -85,9 +111,10 @@ fun PaperStage(modifier: Modifier = Modifier) {
     val duel = remember { PaperDuel() }
     val refs = remember { StageRefs() }
     var frame by remember { mutableStateOf(0) }
+    val ctx = LocalContext.current
 
-    // 逻辑不再挂在 Compose 的 LaunchedEffect 上：2D 内容不显示时它不一定被驱动。
-    // tick 交给 SpatialView 的 update 回调（每帧一次），手柄监听在 initial 里起。
+    // 逻辑不挂在 Compose 的 LaunchedEffect 上：2D 内容不显示时它不一定被驱动。
+    // tick 交给主线程 30Hz Handler，手柄监听在 SpatialView 的 initial 里起。
 
     SpatialView(
         modifier = modifier,
@@ -109,19 +136,41 @@ fun PaperStage(modifier: Modifier = Modifier) {
         },
 
         initial = { content, _ ->
+            // 音效：assets/audio 下 6 个短音，走 SoundPool
+            PaperSfx.init(ctx)
+
             // 纸城：一次加载，整块挂进来
-            val city = withContext(Dispatchers.IO) {
-                Entity.load("asset://model/paper_city.glb")
+            // 世界容器：纸城/纸将/纸兵/飘字都挂在它下面，整体下移并前倾
+            val world = Entity()
+            world.components[TransformComponent::class.java]?.apply {
+                setPosition(Vector3(0f, WORLD_Y, 0f))
+                setEulerAngles(EulerAngles(WORLD_TILT, 0f, 0f))
             }
-            city.apply {
+            content.addEntity(world)
+
+            // 先挂一块「载入中」纸牌：glb 有 30MB，真机上要读一两秒，
+            // 没有这张牌就是一片空房间，审核会判定成"进入后无法正常运行"
+            val loading = PaperLabel.create(
+                asset = "asset://ui/plate_loading.png",
+                width = TITLE_W,
+                height = TITLE_W / 4f,
+                position = Vector3(0f, TITLE_Y, PLATE_Z + 0.012f),
+            )
+            content.addEntity(loading)
+
+            val city = withContext(Dispatchers.IO) {
+                runCatching { Entity.load("asset://model/paper_city.glb") }.getOrNull()
+            }
+            runCatching { loading.destroy() }
+            city?.apply {
                 components[TransformComponent::class.java]?.apply {
                     setPosition(Vector3(0f, CITY_Y, 0f))
                     scaleBy(CITY_SCALE)
                 }
-                content.addEntity(this)
+                world.addChild(this)
             }
             refs.city = city
-            if (HIDE_CITY_FOR_PROBE) city.destroy()
+            if (HIDE_CITY_FOR_PROBE) city?.destroy()
 
             // 我方朱红、敌方墨青；强调色用金与炭
             val player = PaperGeneral.create(
@@ -136,14 +185,14 @@ fun PaperStage(modifier: Modifier = Modifier) {
             )
             listOf(player, enemy).forEach { g ->
                 g.root.components[TransformComponent::class.java]?.scaleBy(GENERAL_SCALE)
-                content.addEntity(g.root)
+                world.addChild(g.root)
             }
             refs.player = player
             refs.enemy = enemy
 
-            // 两面纸墙：原版 buildings 里 hp 32 的墙，这里做成独立纸片实体，打穿就折倒
+            // 两面纸墙：原版 buildings 里 hp 32 的墙，这里做成独立纸片实体，打穿就折散
             refs.walls = PaperWalls.create(
-                addEntity = { entity -> content.addEntity(entity) },
+                addEntity = { entity -> world.addChild(entity) },
                 groundY = GROUND_Y,
                 xA = -WALL_X,
                 xB = WALL_X,
@@ -155,6 +204,35 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 baseY = BARS_Y,
             )
 
+            // 纸兵：每方三人列阵在纸墙后
+            refs.troopsP = PaperTroops.create(
+                add = { e -> world.addChild(e) },
+                groundY = GROUND_Y,
+                sideX = -(WALL_X + 0.030f),
+                robe = Color4(0.62f, 0.20f, 0.16f, 1f),
+                face = PLAYER_FACE,
+            )
+            refs.troopsE = PaperTroops.create(
+                add = { e -> world.addChild(e) },
+                groundY = GROUND_Y,
+                sideX = (WALL_X + 0.030f),
+                robe = Color4(0.26f, 0.30f, 0.29f, 1f),
+                face = ENEMY_FACE,
+            )
+
+            // 飘字 / 纸牌
+            refs.float = PaperFloatText(
+                add = { e -> world.addChild(e) },
+                remove = { e -> runCatching { e.destroy() } },
+            )
+            refs.cards = PaperCards(
+                add = { e -> content.addEntity(e) },
+                remove = { e -> runCatching { e.destroy() } },
+            )
+
+            // 手牌：四张立在沙盘前沿的纸牌，出哪张弹哪张
+            refs.hand = PaperHand(add = { e -> content.addEntity(e) }).also { it.create() }
+
             // 标题牌 + 操作提示牌：字都烘在纹理里，避免 2D 面板在容器里不显示的老问题
             try {
                 content.addEntity(
@@ -165,20 +243,19 @@ fun PaperStage(modifier: Modifier = Modifier) {
                         position = Vector3(0f, TITLE_Y, PLATE_Z),
                     )
                 )
-                content.addEntity(
-                    PaperLabel.create(
-                        asset = "asset://ui/plate_hint.png",
-                        width = HINT_W,
-                        height = HINT_W / (1024f / 300f),
-                        position = Vector3(0f, HINT_Y, 0.34f),
-                    )
+                val hint = PaperLabel.create(
+                    asset = "asset://ui/plate_hint.png",
+                    width = HINT_W,
+                    height = HINT_W / (1024f / 300f),
+                    position = Vector3(0f, HINT_Y, 0.26f),
                 )
+                content.addEntity(hint)
+                refs.hint = hint
             } catch (t: Throwable) {
                 android.util.Log.e("PaperStage", "plate load failed", t)
             }
 
             // 灯：不加灯整个沙盘只有环境光，纸雕浮雕会读成"一块黑板"。
-            // 主光是暖白平行光（不投影，省一个 shadow pass），再补一盏近距离暖光把脸打亮。
             val key = Entity()
             key.components.set(
                 DirectionalLightComponent::class.java,
@@ -186,6 +263,7 @@ fun PaperStage(modifier: Modifier = Modifier) {
             )
             key.components[TransformComponent::class.java]?.setEulerAngles(EulerAngles(-42f, -28f, 0f))
             content.addEntity(key)
+            refs.keyLight = key
 
             val fill = Entity()
             fill.components.set(
@@ -194,18 +272,158 @@ fun PaperStage(modifier: Modifier = Modifier) {
             )
             fill.components[TransformComponent::class.java]?.setPosition(Vector3(0.05f, 0.22f, 0.34f))
             content.addEntity(fill)
+            refs.fillLight = fill
 
             refs.lastRound = duel.round
 
-            // 手柄：A/扳机=进攻，握把=格挡，B/摇杆按下=闪避，X=绝技，Y=再战
+            fun applyMood(tier: Int) {
+                val keyColor: Color4
+                val keyIntensity: Float
+                val fillColor: Color4
+                when (tier) {
+                    0 -> { keyColor = Color4(1f, 0.96f, 0.90f, 1f); keyIntensity = 1.10f; fillColor = Color4(1f, 0.93f, 0.84f, 1f) }
+                    1 -> { keyColor = Color4(1f, 0.86f, 0.70f, 1f); keyIntensity = 0.95f; fillColor = Color4(1f, 0.78f, 0.62f, 1f) }
+                    else -> { keyColor = Color4(0.74f, 0.80f, 1.00f, 1f); keyIntensity = 0.92f; fillColor = Color4(0.72f, 0.76f, 1.00f, 1f) }
+                }
+                refs.keyLight?.components?.set(
+                    DirectionalLightComponent::class.java,
+                    DirectionalLightComponent(keyColor, keyIntensity, false),
+                )
+                refs.fillLight?.components?.set(
+                    PointLightComponent::class.java,
+                    PointLightComponent(fillColor, FILL_INTENSITY, 1.4f),
+                )
+            }
+
+            fun backToSelect() {
+                refs.screen = Screen.SELECT
+                refs.chapterCard?.let { c -> runCatching { c.destroy() } }
+                refs.chapterCard = null
+                refs.chapterTimer = 0f
+                refs.resultTimer = 0f
+                refs.hand?.setVisible(false)
+                refs.cards?.hideResult()
+                refs.cards?.showSelect(refs.selected)
+            }
+
+            /** 章卡：进章先看牌。实体用完即毁（MeshResource 不能跨实体复用） */
+            fun showCard(index: Int, finale: Boolean) {
+                refs.chapterCard?.let { c -> runCatching { c.destroy() } }
+                refs.chapterCard = null
+                val card = try {
+                    if (finale) PaperStory.finale(Vector3(0f, -0.02f, 0.24f), 0.42f)
+                    else PaperStory.card(index, Vector3(0f, -0.02f, 0.24f), 0.38f)
+                } catch (t: Throwable) {
+                    android.util.Log.e("PaperStage", "chapter card failed", t)
+                    null
+                }
+                refs.chapterCard = card
+                card?.let { content.addEntity(it) }
+            }
+
+            /** 进第 index 章：摆章卡，敌方血量与时长按原版 story.json */
+            fun startChapter(index: Int) {
+                refs.chapter = index.coerceIn(0, PaperStory.count - 1)
+                refs.chapterTimer = 0f
+                refs.resultTimer = 0f
+                val ch = PaperStory.CHAPTERS[refs.chapter]
+                val tier = PaperStory.tierOf(refs.chapter)
+                refs.screen = Screen.CHAPTER
+                refs.cards?.hideAll()
+                refs.hand?.setVisible(false)
+                duel.newChapter(refs.selected, ch.enemyIdx, ch.hp, ch.seconds, tier, refs.chapter)
+                refs.lastPhase = PaperDuel.Phase.FIGHT
+                applyMood(tier)
+                showCard(refs.chapter, false)
+                PaperSfx.play("guard", 0.7f, 0.85f)
+            }
+
+            /** 章卡收走，正式开打 */
+            fun beginFight() {
+                refs.chapterTimer = 0f
+                refs.resultTimer = 0f
+                refs.chapterCard?.let { c -> runCatching { c.destroy() } }
+                refs.chapterCard = null
+                refs.screen = Screen.FIGHT
+                refs.cards?.hideAll()
+                refs.hand?.setVisible(true)
+                refs.lastPhase = PaperDuel.Phase.FIGHT
+                PaperSfx.play("swing", 0.6f, 0.8f)
+            }
+
+            /** 结算之后：赢了进下一章，输了重打本章，第六章赢了出通关牌 */
+            fun advanceFromResult() {
+                when (duel.phase) {
+                    PaperDuel.Phase.WIN -> {
+                        if (refs.chapter >= PaperStory.count - 1) {
+                            refs.screen = Screen.FINALE
+                            refs.chapterTimer = 0f
+                            refs.cards?.hideAll()
+                            refs.hand?.setVisible(false)
+                            showCard(0, true)
+                            PaperSfx.play("win", 1f, 1f)
+                        } else {
+                            startChapter(refs.chapter + 1)
+                        }
+                    }
+                    PaperDuel.Phase.LOSE -> startChapter(refs.chapter)
+                    else -> Unit
+                }
+            }
+
+            // 手柄：A/扳机=进攻（选将=出战），握把=格挡，B/摇杆按下=闪避，X=绝技，Y=推进
             PaperInput.start(
-                onAttack = { duel.attack() },
-                onGuard = { duel.guard() },
-                onDodge = { duel.dodge() },
-                onSpecial = { duel.special() },
-                onRestart = { duel.restart() },
+                onAttack = {
+                    when (refs.screen) {
+                        Screen.SELECT -> startChapter(0)
+                        Screen.CHAPTER -> beginFight()
+                        Screen.FINALE -> backToSelect()
+                        Screen.FIGHT -> {
+                            if (duel.phase != PaperDuel.Phase.FIGHT) advanceFromResult()
+                            else {
+                                refs.hand?.play(0)
+                                duel.attack()
+                            }
+                        }
+                    }
+                },
+                onGuard = { if (refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT) { refs.hand?.play(1); duel.guard() } },
+                onDodge = { if (refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT) { refs.hand?.play(2); duel.dodge() } },
+                onSpecial = { if (refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT) { refs.hand?.play(3); duel.special() } },
+                onRestart = {
+                    when (refs.screen) {
+                        Screen.SELECT -> startChapter(0)
+                        Screen.CHAPTER -> beginFight()
+                        Screen.FINALE -> backToSelect()
+                        Screen.FIGHT -> {
+                            if (duel.phase == PaperDuel.Phase.FIGHT) duel.restart()
+                            else advanceFromResult()
+                        }
+                    }
+                },
+                onPrev = {
+                    if (refs.screen == Screen.SELECT) {
+                        refs.selected = (refs.selected + 2) % 3
+                        refs.cards?.showSelect(refs.selected)
+                        PaperSfx.play("guard", 0.5f, 1.4f)
+                    }
+                },
+                onNext = {
+                    if (refs.screen == Screen.SELECT) {
+                        refs.selected = (refs.selected + 1) % 3
+                        refs.cards?.showSelect(refs.selected)
+                        PaperSfx.play("guard", 0.5f, 1.4f)
+                    }
+                },
             )
 
+            refs.startFight = { startChapter(0) }
+            refs.beginFight = { beginFight() }
+            refs.advance = { advanceFromResult() }
+
+            // 开局先进选将界面
+            refs.screen = Screen.SELECT
+            refs.cards?.showSelect(refs.selected)
             syncScene(duel, refs, 0.016f)
 
             // 真正的驱动：主线程 Handler 30Hz。2D 内容不显示时 Compose 的帧循环和
@@ -218,7 +436,50 @@ fun PaperStage(modifier: Modifier = Modifier) {
                     val dt = if (last == 0L) 0.033f
                     else ((now - last) / 1_000_000_000f).coerceIn(0f, 0.1f)
                     last = now
-                    duel.tick(dt)
+                    if (refs.screen == Screen.SELECT) {
+                        // 没有手柄（模拟器 / 纯手势设备）时，选将界面停 3 秒自动进第一章
+                        refs.selectElapsed += dt
+                        if (PaperInput.idleFor(6000L) && refs.selectElapsed > 3f) {
+                            refs.startFight?.invoke()
+                        }
+                    }
+                    if (refs.screen == Screen.CHAPTER) {
+                        // 章卡停留：手柄按 A/Y 立刻开打；没有手柄就 3.4 秒自动收牌
+                        refs.chapterTimer += dt
+                        if (PaperInput.idleFor(6000L) && refs.chapterTimer > 3.4f) {
+                            refs.beginFight?.invoke()
+                        }
+                    }
+                    if (refs.screen == Screen.FIGHT) {
+                        // 没有可用手柄时（模拟器 / 纯手势设备）跑自动演示：替玩家出招，
+                        // 保证画面里能看到伤害数字、连击、破墙与音效，不至于站着挨打。
+                        if (PaperInput.idleFor(6000L)) {
+                            refs.demoTimer += dt
+                            if (refs.demoTimer > 0.62f) {
+                                refs.demoTimer = 0f
+                                refs.hand?.play(0)
+                                duel.attack()
+                                refs.demoHits++
+                                if (refs.demoHits % 6 == 0) { refs.hand?.play(3); duel.special() }
+                                if (refs.demoHits % 4 == 2) { refs.hand?.play(1); duel.guard() }
+                                if (refs.demoHits % 9 == 5) { refs.hand?.play(2); duel.dodge() }
+                            }
+                        }
+                        // 原版手感：按住攻击键就连续出招，节奏由兵器 period 控制
+                        if (PaperInput.active && PaperInput.attackHeld && duel.phase == PaperDuel.Phase.FIGHT) {
+                            duel.attack()
+                        }
+                        duel.tick(dt)
+                        if (duel.phase != PaperDuel.Phase.FIGHT) {
+                            refs.resultTimer += dt
+                            if (PaperInput.idleFor(6000L) && refs.resultTimer > 3.6f) {
+                                refs.advance?.invoke()
+                            }
+                        }
+                    }
+                    drainEvents(duel, refs)
+                    refs.float?.update(dt)
+                    refs.hand?.update(dt)
                     syncScene(duel, refs, dt)
                     main.postDelayed(this, 33)
                 }
@@ -228,6 +489,37 @@ fun PaperStage(modifier: Modifier = Modifier) {
 
         update = { _, _ -> Unit },
     )
+}
+
+/** 把逻辑层攒下的反馈事件翻译成音效与飘字 */
+private fun drainEvents(duel: PaperDuel, refs: StageRefs) {
+    val float = refs.float
+    while (true) {
+        val ev = duel.events.removeFirstOrNull() ?: break
+        when (ev.kind) {
+            PaperDuel.Kind.SPECIAL -> PaperSfx.play("swing", 0.9f, 1f)
+            PaperDuel.Kind.HIT_ENEMY -> {
+                PaperSfx.play("hit", 0.95f, 1f + (duel.combo.coerceAtMost(6) * 0.02f))
+                float?.spawn("-${ev.value}", ENEMY_X, FLOAT_Y, FLOAT_Z, 0.030f)
+                if (duel.combo >= 2) {
+                    float?.spawn("x${duel.combo}", ENEMY_X - 0.055f, FLOAT_Y + 0.035f, FLOAT_Z, 0.022f)
+                }
+            }
+            PaperDuel.Kind.HIT_PLAYER -> {
+                PaperSfx.play("hit", 0.85f, 0.86f)
+                float?.spawn("-${ev.value}", PLAYER_X, FLOAT_Y, FLOAT_Z, 0.030f)
+            }
+            PaperDuel.Kind.GUARD -> PaperSfx.play("guard", 0.9f, 1f)
+            PaperDuel.Kind.PERFECT -> {
+                PaperSfx.play("guard", 1f, 1.5f)
+                float?.spawn("x", PLAYER_X, FLOAT_Y, FLOAT_Z, 0.018f)
+            }
+            PaperDuel.Kind.DODGE -> PaperSfx.play("swing", 0.45f, 0.75f)
+            PaperDuel.Kind.BREAK_ENEMY, PaperDuel.Kind.BREAK_PLAYER -> PaperSfx.play("break", 0.9f, 1f)
+            PaperDuel.Kind.WIN -> PaperSfx.play("win", 0.9f, 1f)
+            PaperDuel.Kind.LOSE -> PaperSfx.play("lose", 0.9f, 1f)
+        }
+    }
 }
 
 /** 把逻辑状态翻译成实体变换：这是整个移植里唯一"每帧要跑"的桥 */
@@ -242,6 +534,16 @@ private fun syncScene(duel: PaperDuel, refs: StageRefs, dt: Float) {
         refs.walls?.reset()
     }
 
+    // 结算：胜/败各一张纸牌，第一次进入该状态时挂上去
+    if (duel.phase != refs.lastPhase) {
+        refs.lastPhase = duel.phase
+        when (duel.phase) {
+            PaperDuel.Phase.WIN -> { refs.hand?.setVisible(false); refs.resultTimer = 0f; refs.cards?.showResult(true) }
+            PaperDuel.Phase.LOSE -> { refs.hand?.setVisible(false); refs.resultTimer = 0f; refs.cards?.showResult(false) }
+            PaperDuel.Phase.FIGHT -> refs.cards?.hideResult()
+        }
+    }
+
     // 破纸：两面墙 + 地基 + 纸屑共用两块动态网格，每帧 CPU 解算后重写顶点
     refs.walls?.update(
         hpA = duel.playerWallHp / PaperDuel.WALL_HP,
@@ -251,12 +553,15 @@ private fun syncScene(duel: PaperDuel, refs: StageRefs, dt: Float) {
         dt = dt,
     )
 
+    PaperTroops.update(refs.troopsP, dt, duel.playerWallBroken, GROUND_Y)
+    PaperTroops.update(refs.troopsE, dt, duel.enemyWallBroken, GROUND_Y)
+
     refs.bars?.update(
         playerRatio = duel.playerHp / duel.playerMax,
         enemyRatio = duel.enemyHp / duel.enemyMax,
-        timeRatio = duel.timeLeft / duel.rules.roundSeconds,
+        timeRatio = duel.timeLeft / duel.roundSeconds,
         specialReady = duel.specialReady,
-        hide = duel.phase != PaperDuel.Phase.FIGHT,
+        hide = duel.phase != PaperDuel.Phase.FIGHT || refs.screen == Screen.SELECT,
     )
 
     val lp = duel.playerLunge
