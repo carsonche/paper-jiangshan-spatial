@@ -27,10 +27,11 @@ object PaperLabel {
         height: Float,
         position: Vector3,
         euler: EulerAngles? = null,
+        masked: Boolean = false,
     ): ModelEntity {
         val path = asset.removePrefix("asset://")
         val texture = TextureResource.load(path, LoadType.FROM_ASSETS)
-        val material = PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
+        val material = PhysicallyBasedMaterial.create(if (masked) BlendingMode.MASKED else BlendingMode.OPAQUE).apply {
             setBaseColor(Color4(1f, 1f, 1f, 1f))
             setMetallic(0f)
             setRoughness(0.9f)

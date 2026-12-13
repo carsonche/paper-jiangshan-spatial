@@ -75,15 +75,15 @@ private const val PLATE_Z = 0.06f
 
 /** 剧情用的大纸牌（章卡 / 通关牌）：和选将牌同一层，眼前 40cm */
 private const val STORY_Y = 0.02f
-private const val STORY_Z = 0.40f
-private const val CHAPTER_W = 0.38f
-private const val FINALE_W = 0.42f
+private const val STORY_Z = 0.235f
+private const val CHAPTER_W = 0.34f
+private const val FINALE_W = 0.36f
 
 /** 飘字的高度：纸将头顶上方一点，不挡血条 */
 private const val FLOAT_Y = -0.0594f + 0.155f
 private const val FLOAT_Z = 0.115f
 
-private enum class Screen { SELECT, CHAPTER, FIGHT, FINALE }
+private enum class Screen { SELECT, CHAPTER, FIGHT, FINALE, ROSTER, ARMS, RECRUIT, PAUSE }
 
 private class StageRefs {
     var city: Entity? = null
@@ -119,6 +119,21 @@ private class StageRefs {
     var beginFight: (() -> Unit)? = null
     var advance: (() -> Unit)? = null
     var lastPhase: PaperDuel.Phase = PaperDuel.Phase.FIGHT
+
+    /** 册页（纸将册 / 兵器谱） */
+    var book: PaperBook? = null
+
+    /** 舆图摆件：换章时整批重建 */
+    var mapProps: PaperMapProps? = null
+    var mapIndex: Int = -1
+
+    /** 0 = 剧情六章，1 = 会武十三场 */
+    var mode: Int = 0
+    var duelIndex: Int = 0
+    var duelWins: Int = 0
+
+    /** 会武进度落盘：换一次进程不至于从头再来 */
+    var prefs: android.content.SharedPreferences? = null
 }
 
 @Composable
@@ -260,6 +275,22 @@ fun PaperStage(modifier: Modifier = Modifier) {
             // 手柄射线：纸屑光点 + 矩形命中，点 3D UI 用
             refs.ray = PaperRay(add = { e -> content.addEntity(e) })
 
+            // 册页：一页一张大纸牌 + 两枚箭头
+            refs.book = PaperBook(
+                add = { e -> content.addEntity(e) },
+                remove = { e -> runCatching { e.destroy() } },
+            )
+            // 舆图摆件：照 maps.json 的坐标用纸盒摆楼阁/茶楼/纸墙/门楼/塔
+            refs.mapProps = PaperMapProps(
+                cityScale = CITY_SCALE,
+                cityY = CITY_Y,
+                add = { e -> world.addChild(e) },
+                remove = { e -> runCatching { e.destroy() } },
+            )
+            refs.prefs = ctx.getSharedPreferences("paper_jiangshan", android.content.Context.MODE_PRIVATE)
+            refs.duelWins = refs.prefs?.getInt("duel_wins", 0) ?: 0
+            refs.duelIndex = refs.duelWins
+
             // 手牌：四张立在沙盘前沿的纸牌，出哪张弹哪张
             refs.hand = PaperHand(add = { e -> content.addEntity(e) }).also { it.create() }
 
@@ -306,7 +337,11 @@ fun PaperStage(modifier: Modifier = Modifier) {
 
             refs.lastRound = duel.round
 
-            fun applyMood(tier: Int) {
+            /**
+             * 天色：档位给亮度，舆图给色温（宣纸暖白 / 长街灯红 / 校场冷青 / 坊巷暮紫 / 环楼竹青 / 烽台月白）。
+             * 原版是三层天空 + 三档天色，6.1.9 没有后处理与天空盒接口，这里落到"主光 + 补光的色与强度"。
+             */
+            fun applyMood(tier: Int, mapIdx: Int = -1) {
                 val keyColor: Color4
                 val keyIntensity: Float
                 val fillColor: Color4
@@ -314,6 +349,19 @@ fun PaperStage(modifier: Modifier = Modifier) {
                     0 -> { keyColor = Color4(1f, 0.96f, 0.90f, 1f); keyIntensity = 1.10f; fillColor = Color4(1f, 0.93f, 0.84f, 1f) }
                     1 -> { keyColor = Color4(1f, 0.86f, 0.70f, 1f); keyIntensity = 0.95f; fillColor = Color4(1f, 0.78f, 0.62f, 1f) }
                     else -> { keyColor = Color4(0.74f, 0.80f, 1.00f, 1f); keyIntensity = 0.92f; fillColor = Color4(0.72f, 0.76f, 1.00f, 1f) }
+                }
+                if (mapIdx >= 0) {
+                    // Color4 在 6.1.9 里取不到 r/g/b，所以不做混色：舆图直接给主光与补光的色，档位只给亮度
+                    val m = PaperMaps.at(mapIdx)
+                    refs.keyLight?.components?.set(
+                        DirectionalLightComponent::class.java,
+                        DirectionalLightComponent(Color4(m.keyR, m.keyG, m.keyB, 1f), keyIntensity, false),
+                    )
+                    refs.fillLight?.components?.set(
+                        PointLightComponent::class.java,
+                        PointLightComponent(Color4(m.fillR, m.fillG, m.fillB, 1f), FILL_INTENSITY, 1.4f),
+                    )
+                    return
                 }
                 refs.keyLight?.components?.set(
                     DirectionalLightComponent::class.java,
@@ -325,8 +373,19 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 )
             }
 
+
+            /** 换舆图：摆件整批重建（同一张就不动） */
+            fun buildMap(mapIdx: Int) {
+                if (refs.mapIndex == mapIdx && refs.mapProps?.index == mapIdx) return
+                refs.mapIndex = mapIdx
+                refs.mapProps?.build(mapIdx, GROUND_Y)
+            }
+
             fun backToSelect() {
                 refs.screen = Screen.SELECT
+                refs.mode = 0
+                refs.book?.close()
+                refs.cards?.duelMode = false
                 refs.chapterCard?.let { c -> runCatching { c.destroy() } }
                 refs.chapterCard = null
                 refs.chapterTimer = 0f
@@ -335,6 +394,89 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 refs.cards?.hideResult()
                 refs.cards?.showSelect(refs.selected)
             }
+
+            /** 打开册页：纸将册 4 页 / 兵器谱 3 页 */
+            fun openBook(roster: Boolean) {
+                refs.screen = if (roster) Screen.ROSTER else Screen.ARMS
+                refs.cards?.hideAll()
+                refs.hand?.setVisible(false)
+                refs.book?.open(if (roster) "page_roster_" else "page_arms_", if (roster) 4 else 3)
+                PaperSfx.play("fold", 0.8f, 1f)
+            }
+
+            fun closeBook() {
+                refs.book?.close()
+                backToSelect()
+            }
+
+            /** 会武十三场：打到第几场就看第几场的牌 */
+            fun openRecruit() {
+                refs.mode = 1
+                refs.screen = Screen.RECRUIT
+                refs.chapterCard?.let { c -> runCatching { c.destroy() } }
+                refs.chapterCard = null
+                refs.chapterTimer = 0f
+                refs.resultTimer = 0f
+                refs.hand?.setVisible(false)
+                refs.book?.close()
+                refs.cards?.duelMode = true
+                val done = refs.duelIndex >= PaperDuels.count
+                refs.cards?.showDuels(refs.duelIndex.coerceAtMost(PaperDuels.count - 1), done)
+                PaperSfx.play("chime", 0.7f, 1f)
+            }
+
+            /** 开一场会武：对手与章数照 recruit-duels.json，档位随场次递增 */
+            fun startDuel(i: Int) {
+                val d = PaperDuels.at(i)
+                refs.mode = 1
+                refs.duelIndex = i
+                refs.chapter = d.chapter.coerceIn(0, PaperStory.count - 1)
+                val ch = PaperStory.CHAPTERS[refs.chapter]
+                val tier = when {
+                    i < 4 -> 0
+                    i < 9 -> 1
+                    else -> 2
+                }
+                refs.screen = Screen.FIGHT
+                refs.chapterTimer = 0f
+                refs.resultTimer = 0f
+                refs.cards?.duelMode = false
+                refs.cards?.hideAll()
+                refs.hand?.setVisible(true)
+                buildMap(ch.mapIdx)
+                applyMood(tier, ch.mapIdx)
+                duel.newChapter(refs.selected, d.enemyIdx, 100f + i * 6f, 120f, tier, refs.chapter)
+                refs.lastPhase = PaperDuel.Phase.FIGHT
+                PaperSfx.play("strike", 0.8f, 0.95f)
+            }
+
+            /** 会武结算：赢了进下一场（落盘），输了重打同一场；十三场全胜亮收官牌 */
+            fun recruitAdvance() {
+                if (duel.phase == PaperDuel.Phase.WIN) {
+                    refs.duelWins = (refs.duelWins + 1).coerceAtMost(PaperDuels.count)
+                    refs.prefs?.edit()?.putInt("duel_wins", refs.duelWins)?.apply()
+                    refs.duelIndex = refs.duelWins
+                    PaperSfx.play("chime", 0.9f, 1f)
+                }
+                openRecruit()
+            }
+
+            fun openPause() {
+                if (refs.screen != Screen.FIGHT) return
+                refs.screen = Screen.PAUSE
+                refs.cards?.duelMode = false
+                refs.cards?.showPause()
+                PaperSfx.play("fold", 0.7f, 0.9f)
+            }
+
+            fun resumeFight() {
+                if (refs.screen != Screen.PAUSE) return
+                refs.screen = Screen.FIGHT
+                refs.cards?.hideAll()
+                refs.hand?.setVisible(true)
+                PaperSfx.play("fold", 0.6f, 1.2f)
+            }
+
 
             /** 章卡：进章先看牌。实体用完即毁（MeshResource 不能跨实体复用） */
             fun showCard(index: Int, finale: Boolean) {
@@ -363,7 +505,8 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 refs.hand?.setVisible(false)
                 duel.newChapter(refs.selected, ch.enemyIdx, ch.hp, ch.seconds, tier, refs.chapter)
                 refs.lastPhase = PaperDuel.Phase.FIGHT
-                applyMood(tier)
+                buildMap(ch.mapIdx)
+                applyMood(tier, ch.mapIdx)
                 showCard(refs.chapter, false)
                 PaperSfx.play("guard", 0.7f, 0.85f)
             }
@@ -383,6 +526,10 @@ fun PaperStage(modifier: Modifier = Modifier) {
 
             /** 结算之后：赢了进下一章，输了重打本章，第六章赢了出通关牌 */
             fun advanceFromResult() {
+                if (refs.mode == 1) {
+                    recruitAdvance()
+                    return
+                }
                 when (duel.phase) {
                     PaperDuel.Phase.WIN -> {
                         if (refs.chapter >= PaperStory.count - 1) {
@@ -408,11 +555,46 @@ fun PaperStage(modifier: Modifier = Modifier) {
             fun clickAtHover(): Boolean {
                 val id = refs.ray?.hitId ?: return false
                 when {
+                    id == "pageL" -> {
+                        if (refs.screen != Screen.SELECT) return false
+                        refs.cards?.turnPage(-1)
+                        PaperSfx.play("fold", 0.5f, 1.25f)
+                        return true
+                    }
+                    id == "pageR" -> {
+                        if (refs.screen != Screen.SELECT) return false
+                        refs.cards?.turnPage(1)
+                        PaperSfx.play("fold", 0.5f, 0.95f)
+                        return true
+                    }
+                    id == "bookL" -> {
+                        refs.book?.turn(-1)
+                        PaperSfx.play("fold", 0.5f, 1.2f)
+                        return true
+                    }
+                    id == "bookR" -> {
+                        refs.book?.turn(1)
+                        PaperSfx.play("fold", 0.5f, 0.95f)
+                        return true
+                    }
                     id.startsWith("hero") -> {
                         if (refs.screen != Screen.SELECT) return false
-                        val i = id.removePrefix("hero").toIntOrNull() ?: return false
-                        refs.selected = i.coerceIn(0, 2)
+                        val i = refs.cards?.heroAt(id) ?: -1
+                        if (i < 0) return false
+                        refs.selected = i.coerceIn(0, PaperDuel.HEROES.lastIndex)
                         startChapter(0)
+                        return true
+                    }
+                    id == "duelCard" -> {
+                        if (refs.screen != Screen.RECRUIT) return false
+                        if (refs.duelIndex >= PaperDuels.count) {
+                            refs.duelWins = 0
+                            refs.duelIndex = 0
+                            refs.prefs?.edit()?.putInt("duel_wins", 0)?.apply()
+                            openRecruit()
+                            return true
+                        }
+                        startDuel(refs.duelIndex)
                         return true
                     }
                     id == "chapter" -> {
@@ -426,6 +608,11 @@ fun PaperStage(modifier: Modifier = Modifier) {
                         return true
                     }
                     id == "result" -> {
+                        // 暂停牌整块就是"继续"：指上去扣扳机即回到战斗
+                        if (refs.screen == Screen.PAUSE) {
+                            resumeFight()
+                            return true
+                        }
                         if (refs.screen != Screen.FIGHT || duel.phase == PaperDuel.Phase.FIGHT) return false
                         advanceFromResult()
                         return true
@@ -442,6 +629,10 @@ fun PaperStage(modifier: Modifier = Modifier) {
                             Screen.SELECT -> startChapter(0)
                             Screen.CHAPTER -> beginFight()
                             Screen.FINALE -> backToSelect()
+                            Screen.ROSTER -> refs.book?.turn(1)
+                            Screen.RECRUIT -> startDuel(refs.duelIndex)
+                            Screen.PAUSE -> resumeFight()
+                            Screen.ARMS -> Unit
                             Screen.FIGHT -> {
                                 if (duel.phase != PaperDuel.Phase.FIGHT) advanceFromResult()
                                 else {
@@ -452,37 +643,59 @@ fun PaperStage(modifier: Modifier = Modifier) {
                         }
                     }
                 },
-                onGuard = { if (refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT) { refs.hand?.play(1); duel.guard() } },
-                onDodge = { if (refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT) { refs.hand?.play(2); duel.dodge() } },
+                onGuard = {
+                    when (refs.screen) {
+                        // 选将界面握把 = 兵器谱；册页里握把 = 返回
+                        Screen.SELECT -> openBook(false)
+                        Screen.ROSTER, Screen.ARMS -> closeBook()
+                        else -> if (refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT) {
+                            refs.hand?.play(1); duel.guard()
+                        }
+                    }
+                },
+                onDodge = {
+                    when (refs.screen) {
+                        Screen.ROSTER, Screen.ARMS, Screen.RECRUIT, Screen.PAUSE -> backToSelect()
+                        Screen.FINALE -> backToSelect()
+                        else -> if (refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT) {
+                            refs.hand?.play(2); duel.dodge()
+                        }
+                    }
+                },
                 onSpecial = {
-                    if (refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT) {
-                        refs.hand?.play(3)
-                        if (duel.specialReady) duel.special()
+                    when (refs.screen) {
+                        Screen.SELECT -> openBook(true)
+                        Screen.CHAPTER -> beginFight()
+                        Screen.ROSTER, Screen.ARMS -> refs.book?.turn(1)
+                        Screen.RECRUIT, Screen.PAUSE -> backToSelect()
+                        else -> if (refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT) {
+                            refs.hand?.play(3)
+                            if (duel.specialReady) duel.special()
+                        }
                     }
                 },
                 onRestart = {
                     when (refs.screen) {
-                        Screen.SELECT -> startChapter(0)
+                        Screen.SELECT -> openRecruit()
                         Screen.CHAPTER -> beginFight()
                         Screen.FINALE -> backToSelect()
-                        Screen.FIGHT -> {
-                            if (duel.phase == PaperDuel.Phase.FIGHT) duel.restart()
-                            else advanceFromResult()
-                        }
+                        Screen.FIGHT -> openPause()
+                        Screen.PAUSE -> resumeFight()
+                        Screen.ROSTER, Screen.ARMS, Screen.RECRUIT -> backToSelect()
                     }
                 },
                 onPrev = {
-                    if (refs.screen == Screen.SELECT) {
-                        refs.selected = (refs.selected + 2) % 3
-                        refs.cards?.showSelect(refs.selected)
-                        PaperSfx.play("guard", 0.5f, 1.4f)
+                    when (refs.screen) {
+                        Screen.SELECT -> { refs.cards?.turnPage(-1); PaperSfx.play("fold", 0.5f, 1.2f) }
+                        Screen.ROSTER, Screen.ARMS -> { refs.book?.turn(-1); PaperSfx.play("fold", 0.5f, 1.2f) }
+                        else -> Unit
                     }
                 },
                 onNext = {
-                    if (refs.screen == Screen.SELECT) {
-                        refs.selected = (refs.selected + 1) % 3
-                        refs.cards?.showSelect(refs.selected)
-                        PaperSfx.play("guard", 0.5f, 1.4f)
+                    when (refs.screen) {
+                        Screen.SELECT -> { refs.cards?.turnPage(1); PaperSfx.play("fold", 0.5f, 0.95f) }
+                        Screen.ROSTER, Screen.ARMS -> { refs.book?.turn(1); PaperSfx.play("fold", 0.5f, 0.95f) }
+                        else -> Unit
                     }
                 },
                 // 两只手同时握把 = 静音开关（原版是界面上的静音按钮，Spatial 没有射线点击，
@@ -513,7 +726,10 @@ fun PaperStage(modifier: Modifier = Modifier) {
                     else ((now - last) / 1_000_000_000f).coerceIn(0f, 0.1f)
                     last = now
                     // BGM 路由：原版 fight/demo 放战斗曲，其余放世界曲
-                    PaperMusic.route(if (refs.screen == Screen.FIGHT) PaperMusic.BATTLE else PaperMusic.WORLD)
+                    PaperMusic.route(
+                        if (refs.screen == Screen.FIGHT || refs.screen == Screen.PAUSE) PaperMusic.BATTLE
+                        else PaperMusic.WORLD
+                    )
                     PaperMusic.update(dt)
                     if (refs.screen == Screen.SELECT) {
                         // 没有手柄（模拟器 / 纯手势设备）时，选将界面停 3 秒自动进第一章
@@ -567,9 +783,10 @@ fun PaperStage(modifier: Modifier = Modifier) {
                     refs.skillFx?.update(dt)
                     // 手柄射线：先收集这一帧可点的纸牌，再交给射线求交
                     refs.ray?.let { ray ->
-                        val targets = ArrayList<PaperRay.Target>(6)
+                        val targets = ArrayList<PaperRay.Target>(8)
                         refs.cards?.targets()?.let { targets.addAll(it) }
                         refs.cards?.resultTarget()?.let { targets.add(it) }
+                        refs.book?.targets()?.let { targets.addAll(it) }
                         if (refs.screen == Screen.CHAPTER && refs.chapterCard != null) {
                             targets.add(
                                 PaperRay.Target(
@@ -588,10 +805,7 @@ fun PaperStage(modifier: Modifier = Modifier) {
                         ray.update(targets)
                         if (refs.screen == Screen.SELECT) {
                             val id = ray.hitId
-                            refs.cards?.setHover(
-                                if (id != null && id.startsWith("hero")) id.removePrefix("hero").toIntOrNull() ?: -1
-                                else -1
-                            )
+                            refs.cards?.setHover(if (id != null) refs.cards?.heroAt(id) ?: -1 else -1)
                         }
                     }
                     refs.float?.update(dt)
@@ -626,14 +840,14 @@ private fun drainEvents(duel: PaperDuel, refs: StageRefs) {
                 refs.skillFx?.cast(duel.skill, PLAYER_X, GROUND_Y + 0.105f, 0.150f, 1f)
             }
             PaperDuel.Kind.HIT_ENEMY -> {
-                PaperSfx.play("hit", 0.95f, 1f + (duel.combo.coerceAtMost(6) * 0.02f))
+                PaperSfx.play("strike", 0.95f, 1f + (duel.combo.coerceAtMost(6) * 0.02f))
                 float?.spawn("-${ev.value}", ENEMY_X, FLOAT_Y, FLOAT_Z, 0.030f)
                 if (duel.combo >= 2) {
                     float?.spawn("x${duel.combo}", ENEMY_X - 0.055f, FLOAT_Y + 0.035f, FLOAT_Z, 0.022f)
                 }
             }
             PaperDuel.Kind.HIT_PLAYER -> {
-                PaperSfx.play("hit", 0.85f, 0.86f)
+                PaperSfx.play("strike", 0.85f, 0.86f)
                 float?.spawn("-${ev.value}", PLAYER_X, FLOAT_Y, FLOAT_Z, 0.030f)
             }
             PaperDuel.Kind.GUARD -> PaperSfx.play("guard", 0.9f, 1f)

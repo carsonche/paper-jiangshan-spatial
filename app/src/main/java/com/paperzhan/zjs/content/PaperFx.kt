@@ -31,7 +31,9 @@ object PaperSfx {
     private var pool: SoundPool? = null
     private val ids = HashMap<String, Int>()
 
-    private val NAMES = listOf("swing", "hit", "guard", "break", "win", "lose")
+    /** 自制 6 个 wav（挥刀 / 受击 / 格挡 / 破纸 / 胜 / 负），外加原版三个 mp3（出刀 / 折纸 / 铜铃） */
+    private val WAV = listOf("swing", "hit", "guard", "break", "win", "lose")
+    private val MP3 = listOf("strike", "fold", "chime")
 
     fun init(context: Context) {
         if (pool != null) return
@@ -49,12 +51,19 @@ object PaperSfx {
             Log.e(TAG, "SoundPool create failed", t)
             return
         }
-        NAMES.forEach { name ->
+        WAV.forEach { name ->
             runCatching {
                 context.assets.openFd("audio/$name.wav").use { fd ->
                     ids[name] = p.load(fd, 1)
                 }
             }.onFailure { Log.w(TAG, "sfx load fail $name: ${it.message}") }
+        }
+        MP3.forEach { name ->
+            runCatching {
+                context.assets.openFd("audio/$name.mp3").use { fd ->
+                    ids[name] = p.load(fd, 1)
+                }
+            }.onFailure { Log.w(TAG, "sfx load fail $name.mp3: ${it.message}") }
         }
         pool = p
         Log.i(TAG, "sound pool ready, loaded=${ids.size}")
@@ -178,7 +187,7 @@ class PaperFloatText(
 }
 
 /**
- * 纸牌：选将界面三张牌 + 胜败结算牌。
+ * 纸牌：选将（二十将、每页三张、左右箭头）+ 胜败结算牌 + 会武牌。
  *
  * 只做"显示/隐藏/挪位置"，不做淡入淡出——PBR 材质改 alpha 会牵动混合排序，
  * 这里换来的观感提升不值那个风险。
@@ -190,70 +199,150 @@ class PaperCards(
 
     private val heroCards = ArrayList<ModelEntity>(3)
     private val heroPos = ArrayList<Vector3>(3)
+    private val heroIdx = ArrayList<Int>(3)
+    private var page = -1
     private var result: ModelEntity? = null
+    private var arrowL: ModelEntity? = null
+    private var arrowR: ModelEntity? = null
     private var shown = false
     private var selected = 0
     private var hover = -1
 
-    /** 三张将牌并排：选中的那张往前推、抬高；射线指到的那张再往前一点 */
+    val pageCount: Int get() = (PaperDuel.HEROES.size + 2) / 3
+    val pageIndex: Int get() = page
+
+    /** 选将：index 是全局武将索引（0..Heroes.lastIndex） */
     fun showSelect(index: Int) {
         hideResult()
-        selected = index
+        selected = index.coerceIn(0, PaperDuel.HEROES.lastIndex)
         hover = -1
-        if (heroCards.isEmpty()) {
-            repeat(3) { i ->
-                val card = PaperLabel.create(
-                    asset = "asset://ui/card_hero$i.png",
-                    width = HERO_W,
-                    height = HERO_H,
-                    position = Vector3(0f, 0f, 0f),
-                )
-                add(card)
-                heroCards.add(card)
-                heroPos.add(Vector3(0f, 0f, 0f))
-            }
-        }
+        val p = selected / 3
+        if (p != page) buildPage(p)
         applySelect()
         shown = true
     }
 
+    /** 只翻页不动选中（摇杆左右翻页用） */
+    fun showPage(p: Int) {
+        val pageIdx = p.coerceIn(0, pageCount - 1)
+        if (pageIdx == page) return
+        buildPage(pageIdx)
+        selected = pageIdx * 3
+        applySelect()
+        shown = true
+    }
+
+    /** 箭头翻页，返回是否有页可翻 */
+    fun turnPage(delta: Int): Boolean {
+        if (!shown) return false
+        val next = (page + delta).coerceIn(0, pageCount - 1)
+        if (next == page) return false
+        showPage(next)
+        return true
+    }
+
+    private fun buildPage(p: Int) {
+        heroCards.forEach { c -> runCatching { remove(c) } }
+        heroCards.clear()
+        heroPos.clear()
+        heroIdx.clear()
+        page = p
+        repeat(3) { slot ->
+            val gi = p * 3 + slot
+            if (gi <= PaperDuel.HEROES.lastIndex) {
+                try {
+                    val card = PaperLabel.create(
+                        asset = "asset://ui/card_hero_%02d.png".format(gi),
+                        width = HERO_W,
+                        height = HERO_H,
+                        position = Vector3(0f, 0f, 0f),
+                    )
+                    add(card)
+                    heroCards.add(card)
+                    heroPos.add(Vector3(0f, 0f, 0f))
+                    heroIdx.add(gi)
+                } catch (t: Throwable) {
+                    android.util.Log.w("PaperCards", "hero card $gi failed: ${t.message}")
+                }
+            }
+        }
+        if (arrowL == null) {
+            arrowL = try {
+                PaperLabel.create(
+                    asset = "asset://ui/arrow_l.png",
+                    width = ARROW, height = ARROW,
+                    position = Vector3(-ARROW_X, SELECT_Y, SELECT_Z),
+                    masked = true,
+                ).also { add(it) }
+            } catch (t: Throwable) {
+                null
+            }
+        }
+        if (arrowR == null) {
+            arrowR = try {
+                PaperLabel.create(
+                    asset = "asset://ui/arrow_r.png",
+                    width = ARROW, height = ARROW,
+                    position = Vector3(ARROW_X, SELECT_Y, SELECT_Z),
+                    masked = true,
+                ).also { add(it) }
+            } catch (t: Throwable) {
+                null
+            }
+        }
+    }
+
     /** 手柄射线命中哪张（-1 = 没指到）。只改位置，不换材质 */
-    fun setHover(index: Int) {
-        if (index == hover) return
-        hover = index
+    fun setHover(gidx: Int) {
+        if (gidx == hover) return
+        hover = gidx
         if (shown && heroCards.isNotEmpty()) applySelect()
     }
 
     private fun applySelect() {
-        heroCards.forEachIndexed { i, card ->
+        heroCards.forEachIndexed { slot, card ->
+            val gi = heroIdx[slot]
             val lift = when {
-                i == hover -> 0.036f
-                i == selected -> 0.022f
+                gi == hover -> 0.036f
+                gi == selected -> 0.022f
                 else -> -0.012f
             }
             val z = when {
-                i == hover -> SELECT_Z + 0.052f
-                i == selected -> SELECT_Z + 0.030f
+                gi == hover -> SELECT_Z + 0.052f
+                gi == selected -> SELECT_Z + 0.030f
                 else -> SELECT_Z
             }
-            val p = Vector3(SELECT_XS[i], SELECT_Y + lift, z)
-            heroPos[i] = p
+            val p = Vector3(SELECT_XS[slot], SELECT_Y + lift, z)
+            heroPos[slot] = p
             card.components[TransformComponent::class.java]?.setPosition(p)
         }
     }
 
-    /** 射线可点区域：三张将牌。位置取 applySelect 存下来的那份，不回头读 ECS */
+    /** 射线可点区域：三张将牌 + 两枚箭头 */
     fun targets(): List<PaperRay.Target> {
-        if (!shown || heroCards.isEmpty()) return emptyList()
-        return (0 until heroCards.size).map { i ->
-            PaperRay.Target("hero$i", heroPos[i], HERO_W / 2f, HERO_H / 2f)
+        if (!shown) return emptyList()
+        val list = ArrayList<PaperRay.Target>(5)
+        (0 until heroCards.size).forEach { slot ->
+            list.add(PaperRay.Target("hero${heroIdx[slot]}", heroPos[slot], HERO_W / 2f, HERO_H / 2f))
         }
+        if (arrowL != null) list.add(PaperRay.Target("pageL", Vector3(-ARROW_X, SELECT_Y, SELECT_Z), ARROW, ARROW))
+        if (arrowR != null) list.add(PaperRay.Target("pageR", Vector3(ARROW_X, SELECT_Y, SELECT_Z), ARROW, ARROW))
+        return list
     }
+
+    /** 当前页三张牌上对应的全局索引，给"选中哪张"用 */
+    fun heroAt(id: String): Int =
+        if (id.startsWith("hero")) id.removePrefix("hero").toIntOrNull() ?: -1 else -1
 
     fun hideSelect() {
         heroCards.forEach { c -> runCatching { remove(c) } }
         heroCards.clear()
         heroPos.clear()
+        heroIdx.clear()
+        listOfNotNull(arrowL, arrowR).forEach { e -> runCatching { remove(e) } }
+        arrowL = null
+        arrowR = null
+        page = -1
         shown = false
         hover = -1
     }
@@ -269,10 +358,52 @@ class PaperCards(
         ).also { add(it) }
     }
 
+    /** 会武牌：一张 720x480 的场次牌 */
+    fun showDuels(index: Int, done: Boolean = false) {
+        hideSelect()
+        hideResult()
+        val asset = if (done) "asset://ui/plate_duel_done.png"
+        else "asset://ui/card_duel_%02d.png".format(index.coerceIn(0, 12))
+        result = try {
+            PaperLabel.create(
+                asset = asset,
+                width = DUEL_W,
+                height = DUEL_W * 480f / 720f,
+                position = Vector3(0f, DUEL_Y, DUEL_Z),
+            ).also { add(it) }
+        } catch (t: Throwable) {
+            android.util.Log.w("PaperCards", "duel card $index failed: ${t.message}")
+            null
+        }
+    }
+
+    /** 暂停牌 */
+    fun showPause() {
+        hideSelect()
+        hideResult()
+        result = try {
+            PaperLabel.create(
+                asset = "asset://ui/plate_pause.png",
+                width = PAUSE_W,
+                height = PAUSE_W / 2f,
+                position = Vector3(0f, DUEL_Y, DUEL_Z),
+            ).also { add(it) }
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
     /** 结算牌的射线区域 */
     fun resultTarget(): PaperRay.Target? =
         if (result == null) null
-        else PaperRay.Target("result", Vector3(0f, RESULT_Y, RESULT_Z), RESULT_W / 2f, RESULT_W / 4f)
+        else PaperRay.Target(
+            if (duelMode) "duelCard" else "result",
+            Vector3(0f, DUEL_Y, DUEL_Z),
+            DUEL_W / 2f,
+            DUEL_W / 4f,
+        )
+
+    var duelMode: Boolean = false
 
     fun hideResult() {
         result?.let { r -> runCatching { remove(r) } }
@@ -287,16 +418,23 @@ class PaperCards(
     val isShowing: Boolean get() = shown || result != null
 
     companion object {
-        const val HERO_W = 0.20f
-        const val HERO_H = 0.30f
+        const val HERO_W = 0.190f
+        const val HERO_H = 0.2850f
 
-        /** UI 放在眼前 40cm、比原点略低一点：抬手就够到，低头也压不到沙盘 */
-        const val SELECT_Y = 0.03f
-        const val SELECT_Z = 0.40f
-        val SELECT_XS = floatArrayOf(-0.26f, 0f, 0.26f)
+        /** UI 贴着窗口面放：0.40m 已经超出 Spatial 窗口的幻灯范围，里面的东西会整块不显示 */
+        const val SELECT_Y = -0.065f
+        const val SELECT_Z = 0.235f
+        val SELECT_XS = floatArrayOf(-0.225f, 0f, 0.225f)
+        const val ARROW = 0.038f
+        const val ARROW_X = 0.345f
 
         const val RESULT_W = 0.30f
-        const val RESULT_Y = 0.02f
-        const val RESULT_Z = 0.40f
+        const val RESULT_Y = 0.020f
+        const val RESULT_Z = 0.235f
+
+        const val DUEL_W = 0.36f
+        const val DUEL_Y = 0.020f
+        const val DUEL_Z = 0.235f
+        const val PAUSE_W = 0.36f
     }
 }
