@@ -189,12 +189,17 @@ class PaperCards(
 ) {
 
     private val heroCards = ArrayList<ModelEntity>(3)
+    private val heroPos = ArrayList<Vector3>(3)
     private var result: ModelEntity? = null
     private var shown = false
+    private var selected = 0
+    private var hover = -1
 
-    /** 三张将牌并排：选中的那张往前推、抬高，未选的低下去 */
+    /** 三张将牌并排：选中的那张往前推、抬高；射线指到的那张再往前一点 */
     fun showSelect(index: Int) {
         hideResult()
+        selected = index
+        hover = -1
         if (heroCards.isEmpty()) {
             repeat(3) { i ->
                 val card = PaperLabel.create(
@@ -205,28 +210,52 @@ class PaperCards(
                 )
                 add(card)
                 heroCards.add(card)
+                heroPos.add(Vector3(0f, 0f, 0f))
             }
         }
-        val xs = floatArrayOf(-0.245f, 0f, 0.245f)
-        heroCards.forEachIndexed { i, card ->
-            val sel = i == index
-            card.components[TransformComponent::class.java]?.apply {
-                setPosition(
-                    Vector3(
-                        xs[i],
-                        SELECT_Y + if (sel) 0.022f else -0.012f,
-                        if (sel) SELECT_Z + 0.03f else SELECT_Z,
-                    )
-                )
-            }
-        }
+        applySelect()
         shown = true
+    }
+
+    /** 手柄射线命中哪张（-1 = 没指到）。只改位置，不换材质 */
+    fun setHover(index: Int) {
+        if (index == hover) return
+        hover = index
+        if (shown && heroCards.isNotEmpty()) applySelect()
+    }
+
+    private fun applySelect() {
+        heroCards.forEachIndexed { i, card ->
+            val lift = when {
+                i == hover -> 0.036f
+                i == selected -> 0.022f
+                else -> -0.012f
+            }
+            val z = when {
+                i == hover -> SELECT_Z + 0.052f
+                i == selected -> SELECT_Z + 0.030f
+                else -> SELECT_Z
+            }
+            val p = Vector3(SELECT_XS[i], SELECT_Y + lift, z)
+            heroPos[i] = p
+            card.components[TransformComponent::class.java]?.setPosition(p)
+        }
+    }
+
+    /** 射线可点区域：三张将牌。位置取 applySelect 存下来的那份，不回头读 ECS */
+    fun targets(): List<PaperRay.Target> {
+        if (!shown || heroCards.isEmpty()) return emptyList()
+        return (0 until heroCards.size).map { i ->
+            PaperRay.Target("hero$i", heroPos[i], HERO_W / 2f, HERO_H / 2f)
+        }
     }
 
     fun hideSelect() {
         heroCards.forEach { c -> runCatching { remove(c) } }
         heroCards.clear()
+        heroPos.clear()
         shown = false
+        hover = -1
     }
 
     fun showResult(win: Boolean) {
@@ -239,6 +268,11 @@ class PaperCards(
             position = Vector3(0f, RESULT_Y, RESULT_Z),
         ).also { add(it) }
     }
+
+    /** 结算牌的射线区域 */
+    fun resultTarget(): PaperRay.Target? =
+        if (result == null) null
+        else PaperRay.Target("result", Vector3(0f, RESULT_Y, RESULT_Z), RESULT_W / 2f, RESULT_W / 4f)
 
     fun hideResult() {
         result?.let { r -> runCatching { remove(r) } }
@@ -255,11 +289,14 @@ class PaperCards(
     companion object {
         const val HERO_W = 0.20f
         const val HERO_H = 0.30f
-        const val SELECT_Y = 0.06f
-        const val SELECT_Z = 0.26f
+
+        /** UI 放在眼前 40cm、比原点略低一点：抬手就够到，低头也压不到沙盘 */
+        const val SELECT_Y = 0.03f
+        const val SELECT_Z = 0.40f
+        val SELECT_XS = floatArrayOf(-0.26f, 0f, 0.26f)
 
         const val RESULT_W = 0.30f
-        const val RESULT_Y = -0.02f
-        const val RESULT_Z = 0.20f
+        const val RESULT_Y = 0.02f
+        const val RESULT_Z = 0.40f
     }
 }

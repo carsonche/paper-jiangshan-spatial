@@ -73,6 +73,12 @@ private const val HINT_W = 0.34f
 private const val HINT_Y = -0.315f
 private const val PLATE_Z = 0.06f
 
+/** 剧情用的大纸牌（章卡 / 通关牌）：和选将牌同一层，眼前 40cm */
+private const val STORY_Y = 0.02f
+private const val STORY_Z = 0.40f
+private const val CHAPTER_W = 0.38f
+private const val FINALE_W = 0.42f
+
 /** 飘字的高度：纸将头顶上方一点，不挡血条 */
 private const val FLOAT_Y = -0.0594f + 0.155f
 private const val FLOAT_Z = 0.115f
@@ -89,6 +95,7 @@ private class StageRefs {
     var cards: PaperCards? = null
     var hand: PaperHand? = null
     var skillFx: PaperSkillFx? = null
+    var ray: PaperRay? = null
     var goalCard: Entity? = null
     var goalTimer: Float = 0f
     var attach: ((Entity?) -> Unit)? = null
@@ -250,6 +257,8 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 add = { e -> content.addEntity(e) },
                 remove = { e -> runCatching { e.destroy() } },
             )
+            // 手柄射线：纸屑光点 + 矩形命中，点 3D UI 用
+            refs.ray = PaperRay(add = { e -> content.addEntity(e) })
 
             // 手牌：四张立在沙盘前沿的纸牌，出哪张弹哪张
             refs.hand = PaperHand(add = { e -> content.addEntity(e) }).also { it.create() }
@@ -332,8 +341,8 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 refs.chapterCard?.let { c -> runCatching { c.destroy() } }
                 refs.chapterCard = null
                 val card = try {
-                    if (finale) PaperStory.finale(Vector3(0f, -0.02f, 0.24f), 0.42f)
-                    else PaperStory.card(index, Vector3(0f, -0.02f, 0.24f), 0.38f)
+                    if (finale) PaperStory.finale(Vector3(0f, STORY_Y, STORY_Z), FINALE_W)
+                    else PaperStory.card(index, Vector3(0f, STORY_Y, STORY_Z), CHAPTER_W)
                 } catch (t: Throwable) {
                     android.util.Log.e("PaperStage", "chapter card failed", t)
                     null
@@ -392,18 +401,53 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 }
             }
 
+            /**
+             * 射线点到东西就交给它，返回 true 表示这次按键已被 UI 消费。
+             * trigger / A 在 UI 界面本来也只是"继续"，所以不用额外加一个点选键。
+             */
+            fun clickAtHover(): Boolean {
+                val id = refs.ray?.hitId ?: return false
+                when {
+                    id.startsWith("hero") -> {
+                        if (refs.screen != Screen.SELECT) return false
+                        val i = id.removePrefix("hero").toIntOrNull() ?: return false
+                        refs.selected = i.coerceIn(0, 2)
+                        startChapter(0)
+                        return true
+                    }
+                    id == "chapter" -> {
+                        if (refs.screen != Screen.CHAPTER) return false
+                        beginFight()
+                        return true
+                    }
+                    id == "finale" -> {
+                        if (refs.screen != Screen.FINALE) return false
+                        backToSelect()
+                        return true
+                    }
+                    id == "result" -> {
+                        if (refs.screen != Screen.FIGHT || duel.phase == PaperDuel.Phase.FIGHT) return false
+                        advanceFromResult()
+                        return true
+                    }
+                }
+                return false
+            }
+
             // 手柄：A/扳机=进攻（选将=出战），握把=格挡，B/摇杆按下=闪避，X=绝技，Y=推进
             PaperInput.start(
                 onAttack = {
-                    when (refs.screen) {
-                        Screen.SELECT -> startChapter(0)
-                        Screen.CHAPTER -> beginFight()
-                        Screen.FINALE -> backToSelect()
-                        Screen.FIGHT -> {
-                            if (duel.phase != PaperDuel.Phase.FIGHT) advanceFromResult()
-                            else {
-                                refs.hand?.play(0)
-                                duel.attack()
+                    if (!clickAtHover()) {
+                        when (refs.screen) {
+                            Screen.SELECT -> startChapter(0)
+                            Screen.CHAPTER -> beginFight()
+                            Screen.FINALE -> backToSelect()
+                            Screen.FIGHT -> {
+                                if (duel.phase != PaperDuel.Phase.FIGHT) advanceFromResult()
+                                else {
+                                    refs.hand?.play(0)
+                                    duel.attack()
+                                }
                             }
                         }
                     }
@@ -521,6 +565,35 @@ fun PaperStage(modifier: Modifier = Modifier) {
                         refs.skillFx?.shot(shot.fromX, shot.toX, GROUND_Y + 0.075f, 0.150f, shot.ranged)
                     }
                     refs.skillFx?.update(dt)
+                    // 手柄射线：先收集这一帧可点的纸牌，再交给射线求交
+                    refs.ray?.let { ray ->
+                        val targets = ArrayList<PaperRay.Target>(6)
+                        refs.cards?.targets()?.let { targets.addAll(it) }
+                        refs.cards?.resultTarget()?.let { targets.add(it) }
+                        if (refs.screen == Screen.CHAPTER && refs.chapterCard != null) {
+                            targets.add(
+                                PaperRay.Target(
+                                    "chapter",
+                                    Vector3(0f, STORY_Y, STORY_Z),
+                                    CHAPTER_W / 2f,
+                                    CHAPTER_W * 420f / 720f / 2f,
+                                )
+                            )
+                        }
+                        if (refs.screen == Screen.FINALE && refs.chapterCard != null) {
+                            targets.add(
+                                PaperRay.Target("finale", Vector3(0f, STORY_Y, STORY_Z), FINALE_W / 2f, FINALE_W / 4f)
+                            )
+                        }
+                        ray.update(targets)
+                        if (refs.screen == Screen.SELECT) {
+                            val id = ray.hitId
+                            refs.cards?.setHover(
+                                if (id != null && id.startsWith("hero")) id.removePrefix("hero").toIntOrNull() ?: -1
+                                else -1
+                            )
+                        }
+                    }
                     refs.float?.update(dt)
                     refs.hand?.update(dt)
                     if (refs.goalTimer > 0f) {

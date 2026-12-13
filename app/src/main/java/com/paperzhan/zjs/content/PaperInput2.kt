@@ -164,6 +164,15 @@ object PaperInput {
     }
 
     fun isReady(): Boolean = provider != null
+
+    /**
+     * 手柄位姿（世界坐标）。射线选 UI 用，右手优先，没有右手就用左手。
+     * 拿不到时返回 null，调用方据此把激光藏起来，不能假设一定有位姿。
+     */
+    fun rightPose(): com.pico.spatial.tracking.controller.ControllerPose? {
+        val d = provider?.latestData ?: return null
+        return d.right ?: d.left
+    }
 }
 
 /** 是否真的拿到了手柄数据（只有 SUCCESS 才算可用） */

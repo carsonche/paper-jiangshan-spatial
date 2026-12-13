@@ -42,18 +42,22 @@ app:
 version:
   name: 1.0.4
   notes: |
-    1.0.4 声音版（PICO Space Program 参赛版）。
+    1.0.4 声音+点选版（PICO Space Program 参赛版）。
     · 背景音乐补齐：原版两首循环曲搬进来——选将 / 章卡 / 结算放《戏台》（opera-world，音量 .32），
       一进战斗切《武场》（general-battle，音量 .40），打完自动切回，和网页版同一套路由
     · 循环无缝：每首 32 秒一轮，播完自动从头，不断档
     · 手柄静音：两只手同时握把 = 静音开关（单手握把仍然是格挡）；
       退后台、摘头显自动停乐，回来接着放
+    · 界面全部做成 3D 纸牌，浮在眼前约 40 厘米：选将牌、章卡、胜负牌都站在空间里，
+      不再是贴在沙盘上的薄片
+    · 手柄射线点选：抬起右手柄就有一束纸屑光点，指到哪张牌那张就抬起来让位，
+      扣扳机即选中 / 继续；没有手柄时键盘与自动演示照旧
     · 保留 1.0.3：二十种绝技各有书法名牌与纸片演出，远程兵有纸条弹道，
       六章目标（连击 / 击败敌兵 / 破墙 / 护墙 / 亲兵存活）真正判定并浮牌提示
 build:
   repo_url: https://github.com/carsonche/paper-jiangshan-spatial
   repo_visibility: public
-  commit_sha: 757da3fde5419922c026e799cd00e89770be415a
+  commit_sha: 36b3749a7d06f6e244d77795f8abfb1978cafb15
   tech_stack: android_spatial
   ai_tool: Doubao Agent
   ai_model: doubao-seed
