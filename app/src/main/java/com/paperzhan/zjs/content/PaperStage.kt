@@ -146,6 +146,8 @@ fun PaperStage(modifier: Modifier = Modifier) {
         initial = { content, _ ->
             // 音效：assets/audio 下 6 个短音，走 SoundPool
             PaperSfx.init(ctx)
+            // BGM：原版两首循环曲，战斗/非战斗切换
+            PaperMusic.attach(ctx)
 
             // 纸城：一次加载，整块挂进来
             // 世界容器：纸城/纸将/纸兵/飘字都挂在它下面，整体下移并前倾
@@ -439,6 +441,12 @@ fun PaperStage(modifier: Modifier = Modifier) {
                         PaperSfx.play("guard", 0.5f, 1.4f)
                     }
                 },
+                // 两只手同时握把 = 静音开关（原版是界面上的静音按钮，Spatial 没有射线点击，
+                // 只能借一个不冲突的手势；单握把仍然是格挡，不受影响）
+                onMute = {
+                    val m = PaperMusic.toggleMute()
+                    PaperSfx.play("guard", 0.6f, if (m) 0.7f else 1.5f)
+                },
             )
 
             refs.startFight = { startChapter(0) }
@@ -460,6 +468,9 @@ fun PaperStage(modifier: Modifier = Modifier) {
                     val dt = if (last == 0L) 0.033f
                     else ((now - last) / 1_000_000_000f).coerceIn(0f, 0.1f)
                     last = now
+                    // BGM 路由：原版 fight/demo 放战斗曲，其余放世界曲
+                    PaperMusic.route(if (refs.screen == Screen.FIGHT) PaperMusic.BATTLE else PaperMusic.WORLD)
+                    PaperMusic.update(dt)
                     if (refs.screen == Screen.SELECT) {
                         // 没有手柄（模拟器 / 纯手势设备）时，选将界面停 3 秒自动进第一章
                         refs.selectElapsed += dt

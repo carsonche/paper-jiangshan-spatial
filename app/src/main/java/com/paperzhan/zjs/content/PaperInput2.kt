@@ -62,6 +62,7 @@ object PaperInput {
         onRestart: () -> Unit,
         onPrev: () -> Unit = {},
         onNext: () -> Unit = {},
+        onMute: () -> Unit = {},
     ) {
         if (provider != null) return
         val main = Handler(Looper.getMainLooper())
@@ -79,6 +80,9 @@ object PaperInput {
 
         // 摇杆左右：只认"越过 0.62 后触发一次，回到 0.34 以内才复位"
         var stickLatched = false
+
+        // 双手握把 = 静音开关，用锁存做边沿，避免按住时连发
+        var muteLatched = false
 
         fun handle(a: ControllerAction?) {
             if (a == null) return
@@ -121,6 +125,15 @@ object PaperInput {
             override fun onControllerAction(data: ControllerActionData) {
                 val a = data.right ?: data.left
                 if (a != null) attackHeld = a.aButtonPressed || a.triggerPressed
+                val bothGrip = data.left?.gripPressed == true && data.right?.gripPressed == true
+                if (bothGrip && !muteLatched) {
+                    muteLatched = true
+                    lastInputAt = SystemClock.uptimeMillis()
+                    Log.i(TAG, "action MUTE")
+                    main.post { onMute() }
+                } else if (!bothGrip) {
+                    muteLatched = false
+                }
                 handle(data.right)
                 handle(data.left)
             }
