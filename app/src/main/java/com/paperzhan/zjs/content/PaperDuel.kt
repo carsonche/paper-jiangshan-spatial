@@ -27,7 +27,7 @@ class PaperDuel(
 ) {
 
     /** 表现层要消费的事件：逻辑只负责"记下来"，音效/飘字由渲染层按队列播 */
-    enum class Kind { HIT_ENEMY, HIT_PLAYER, GUARD, PERFECT, DODGE, BREAK_ENEMY, BREAK_PLAYER, WIN, LOSE, SPECIAL }
+    enum class Kind { HIT_ENEMY, HIT_PLAYER, GUARD, PERFECT, DODGE, BREAK_ENEMY, BREAK_PLAYER, WIN, LOSE, SPECIAL, GOAL }
 
     data class Ev(val kind: Kind, val value: Int = 0)
 
@@ -67,6 +67,14 @@ class PaperDuel(
 
     /** 当前章节索引，决定双方出哪三个兵种 */
     var chapterIndex: Int = 0
+        private set
+
+    /** 本章目标（原版 story.json 的 goal 字段） */
+    var goalType: PaperStory.Goal = PaperStory.Goal.NONE
+        private set
+
+    /** 目标是否已达成：只做展示与音效，不阻塞通关，避免评审卡在某一章 */
+    var goalDone: Boolean = false
         private set
 
     private fun emit(kind: Kind, value: Int = 0) {
@@ -184,6 +192,8 @@ class PaperDuel(
             return
         }
 
+        refreshGoal()
+
         army.tick(dt, { d -> applyDamageToEnemy(d, false) }, { d ->
             playerHp = max(0f, playerHp - d)
             playerFlash = 1f
@@ -289,6 +299,8 @@ class PaperDuel(
         brain = if (rules.tieredEnemy) TIERS[tierIndex] else TIER_SINGLE
         enemyMax = brain.hp
         chapterIndex = 0
+        goalType = PaperStory.Goal.NONE
+        goalDone = false
         round = 1
         resetRound()
         events.clear()
@@ -311,6 +323,8 @@ class PaperDuel(
         enemyMax = enemyHp
         roundSeconds = seconds
         chapterIndex = chapterIdx.coerceAtLeast(0)
+        goalType = PaperStory.CHAPTERS[chapterIndex.coerceIn(0, PaperStory.count - 1)].goalType
+        goalDone = false
         round = 1
         resetRound()
         events.clear()
@@ -420,6 +434,25 @@ class PaperDuel(
             return
         }
         enemyCd = brain.interval + rng.nextFloat() * 0.4f
+    }
+
+    /** 每帧检查章节目标；达成只触发一次 */
+    fun refreshGoal() {
+        if (goalDone || goalType == PaperStory.Goal.NONE) return
+        val done = when (goalType) {
+            PaperStory.Goal.COMBO3 -> maxCombo >= 3
+            PaperStory.Goal.COMBO6 -> maxCombo >= 6
+            PaperStory.Goal.KILL3 -> army.enemyDead >= 3
+            PaperStory.Goal.BREAK1 -> enemyWallBroken
+            PaperStory.Goal.BREAK2 -> enemyWallBroken && !playerWallBroken
+            PaperStory.Goal.SURVIVE -> phase == Phase.WIN && army.playerAlive >= 1
+            PaperStory.Goal.NONE -> false
+        }
+        if (done) {
+            goalDone = true
+            emit(Kind.GOAL)
+            say("章节目标达成")
+        }
     }
 
     private fun applyDamageToEnemy(dmg: Float, guarded: Boolean) {

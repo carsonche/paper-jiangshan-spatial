@@ -12,6 +12,21 @@ import com.pico.spatial.core.math.Vector3
 object PaperStory {
 
     /**
+     * 章节目标。原版六章里有三条依赖"跳跃登楼"（登上 1 座 / 2 座楼阁），
+     * 本版没有跳跃系统，按同等强度换成"破敌墙 + 护住己墙"与"6 连击"，
+     * 章卡文案同步改过，不留下图文不一致的坑。
+     */
+    enum class Goal {
+        COMBO3,   // 打出 3 连击
+        KILL3,    // 击败 3 名敌兵
+        BREAK1,   // 破坏 1 面敌墙
+        BREAK2,   // 破坏敌墙且己墙未破（原"登上 2 座楼阁"）
+        COMBO6,   // 打出 6 连击（原"登上 1 座楼阁"）
+        SURVIVE,  // 至少 1 名亲兵存活
+        NONE,     // 自由对战
+    }
+
+    /**
      * @param enemyIdx 敌将在 PaperDuel.HEROES 里的索引（张辽 5 / 甘宁 6 / 徐晃 7）
      */
     data class Chapter(
@@ -22,6 +37,7 @@ object PaperStory {
         val enemyIdx: Int,
         val hp: Float,
         val seconds: Float,
+        val goalType: Goal = Goal.NONE,
     )
 
     val CHAPTERS = listOf(

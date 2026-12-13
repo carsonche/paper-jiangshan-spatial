@@ -48,6 +48,18 @@ object Troops {
 
 class ArmyField {
 
+    /**
+     * 一次出手的视觉记录。原版远程兵走 unitProjectile 生成实体，
+     * 这里只记一条"从哪打到哪"，由 PaperSkillFx 画成飞行的纸条。
+     */
+    class Shot(val fromX: Float, val toX: Float, val ranged: Boolean)
+
+    val shots = ArrayDeque<Shot>()
+
+    /** 武将站位：兵清空后要朝这个位置放箭，所以让场景把真实 x 写进来 */
+    var lordXPlayer = -0.20f
+    var lordXEnemy = 0.20f
+
     class Soldier(val idx: Int, val x: Float) {
         val kind get() = Troops.KINDS[idx]
         var hp = kind.hp
@@ -64,6 +76,9 @@ class ArmyField {
     /** 供 HUD 显示：存活数 / 总战力比 */
     val playerAlive: Int get() = player.count { it.alive }
     val enemyAlive: Int get() = enemy.count { it.alive }
+    /** 已阵亡的敌兵数：章节目标"击败 3 名敌兵"用它判定 */
+    val enemyDead: Int get() = enemy.count { !it.alive }
+    val playerDead: Int get() = player.count { !it.alive }
     val playerPower: Float get() = if (player.isEmpty()) 0f else player.sumOf { it.ratio.toDouble() }.toFloat() / player.size
     val enemyPower: Float get() = if (enemy.isEmpty()) 0f else enemy.sumOf { it.ratio.toDouble() }.toFloat() / enemy.size
 
@@ -83,11 +98,17 @@ class ArmyField {
      */
     fun tick(dt: Float, hitEnemy: (Float) -> Unit, hitPlayer: (Float) -> Unit) {
         if (player.isEmpty() && enemy.isEmpty()) return
-        step(dt, player, enemy, hitEnemy)
-        step(dt, enemy, player, hitPlayer)
+        step(dt, player, enemy, hitEnemy, true)
+        step(dt, enemy, player, hitPlayer, false)
     }
 
-    private fun step(dt: Float, side: List<Soldier>, other: List<Soldier>, hitLord: (Float) -> Unit) {
+    private fun step(
+        dt: Float,
+        side: List<Soldier>,
+        other: List<Soldier>,
+        hitLord: (Float) -> Unit,
+        playerSide: Boolean,
+    ) {
         val foes = other.filter { it.alive }
         for (u in side) {
             if (!u.alive) continue
@@ -97,10 +118,13 @@ class ArmyField {
             // 对面兵清空后，兵改打武将：伤害按 0.15 折算、出手间隔拉长到 2.2 倍，
             // 否则三兵加起来每秒 5 点以上，90 秒单局里武将会被兵磨死
             u.cd = if (empty) u.kind.period * 2.2f else u.kind.period
+            val ranged = u.kind.kind == "远程" || u.kind.kind == "术法"
             if (empty) {
+                if (ranged) shots.add(Shot(u.x, if (playerSide) lordXEnemy else lordXPlayer, true))
                 hitLord(u.kind.damage * 0.15f)
             } else {
                 val target = foes.minByOrNull { kotlin.math.abs(it.x - u.x) } ?: foes.first()
+                if (ranged) shots.add(Shot(u.x, target.x, true))
                 val dmg = u.kind.damage * Troops.counter(u.idx, target.idx)
                 target.hp = (target.hp - dmg).coerceAtLeast(0f)
             }

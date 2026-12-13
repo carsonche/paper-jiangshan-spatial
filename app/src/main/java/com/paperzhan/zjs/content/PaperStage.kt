@@ -9,6 +9,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.DirectionalLightComponent
+import com.pico.spatial.core.ecs.ModelEntity
+import com.pico.spatial.core.ecs.resource.BlendingMode
+import com.pico.spatial.core.ecs.resource.MeshResource
+import com.pico.spatial.core.ecs.resource.PhysicallyBasedMaterial
 import com.pico.spatial.core.ecs.PointLightComponent
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.math.EulerAngles
@@ -84,6 +88,10 @@ private class StageRefs {
     var float: PaperFloatText? = null
     var cards: PaperCards? = null
     var hand: PaperHand? = null
+    var skillFx: PaperSkillFx? = null
+    var goalCard: Entity? = null
+    var goalTimer: Float = 0f
+    var attach: ((Entity?) -> Unit)? = null
     var hint: Entity? = null
     var troopsP: List<PaperTroops.Troop> = emptyList()
     var troopsE: List<PaperTroops.Troop> = emptyList()
@@ -219,6 +227,17 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 robe = Color4(0.26f, 0.30f, 0.29f, 1f),
                 face = ENEMY_FACE,
             )
+
+            // 绝技纸片：和飘字共用同一套"短暂实体"策略
+            refs.skillFx = PaperSkillFx(
+                add = { e -> world.addChild(e) },
+                remove = { e -> runCatching { e.destroy() } },
+                addOverlay = { e -> content.addEntity(e) },
+            )
+            duel.army.lordXPlayer = PLAYER_X
+            duel.army.lordXEnemy = ENEMY_X
+
+            refs.attach = { e -> e?.let { content.addEntity(it) } }
 
             // 飘字 / 纸牌
             refs.float = PaperFloatText(
@@ -389,7 +408,12 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 },
                 onGuard = { if (refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT) { refs.hand?.play(1); duel.guard() } },
                 onDodge = { if (refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT) { refs.hand?.play(2); duel.dodge() } },
-                onSpecial = { if (refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT) { refs.hand?.play(3); duel.special() } },
+                onSpecial = {
+                    if (refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT) {
+                        refs.hand?.play(3)
+                        if (duel.specialReady) duel.special()
+                    }
+                },
                 onRestart = {
                     when (refs.screen) {
                         Screen.SELECT -> startChapter(0)
@@ -457,12 +481,14 @@ fun PaperStage(modifier: Modifier = Modifier) {
                             refs.demoTimer += dt
                             if (refs.demoTimer > 0.62f) {
                                 refs.demoTimer = 0f
-                                refs.hand?.play(0)
-                                duel.attack()
                                 refs.demoHits++
-                                if (refs.demoHits % 6 == 0) { refs.hand?.play(3); duel.special() }
-                                if (refs.demoHits % 4 == 2) { refs.hand?.play(1); duel.guard() }
-                                if (refs.demoHits % 9 == 5) { refs.hand?.play(2); duel.dodge() }
+                                // 格挡 / 闪避 / 进攻三选一，别互相打断：先看招，再出招
+                                when {
+                                    refs.demoHits % 7 == 3 -> { refs.hand?.play(2); duel.dodge() }
+                                    refs.demoHits % 3 == 1 -> { refs.hand?.play(1); duel.guard() }
+                                    refs.demoHits % 6 == 0 -> { refs.hand?.play(3); duel.special() }
+                                    else -> { refs.hand?.play(0); duel.attack() }
+                                }
                             }
                         }
                         // 原版手感：按住攻击键就连续出招，节奏由兵器 period 控制
@@ -478,8 +504,21 @@ fun PaperStage(modifier: Modifier = Modifier) {
                         }
                     }
                     drainEvents(duel, refs)
+                    // 兵种弹道：ArmyField 记一条，这边画一枚纸条
+                    while (true) {
+                        val shot = duel.army.shots.removeFirstOrNull() ?: break
+                        refs.skillFx?.shot(shot.fromX, shot.toX, GROUND_Y + 0.075f, 0.150f, shot.ranged)
+                    }
+                    refs.skillFx?.update(dt)
                     refs.float?.update(dt)
                     refs.hand?.update(dt)
+                    if (refs.goalTimer > 0f) {
+                        refs.goalTimer -= dt
+                        if (refs.goalTimer <= 0f) {
+                            refs.goalCard?.let { c -> runCatching { c.destroy() } }
+                            refs.goalCard = null
+                        }
+                    }
                     syncScene(duel, refs, dt)
                     main.postDelayed(this, 33)
                 }
@@ -497,7 +536,11 @@ private fun drainEvents(duel: PaperDuel, refs: StageRefs) {
     while (true) {
         val ev = duel.events.removeFirstOrNull() ?: break
         when (ev.kind) {
-            PaperDuel.Kind.SPECIAL -> PaperSfx.play("swing", 0.9f, 1f)
+            PaperDuel.Kind.SPECIAL -> {
+                PaperSfx.play("swing", 0.9f, 1f)
+                // 绝技的纸片走事件，不挂在手柄回调上：自动演示也调 special()，两条路径都要有
+                refs.skillFx?.cast(duel.skill, PLAYER_X, GROUND_Y + 0.105f, 0.150f, 1f)
+            }
             PaperDuel.Kind.HIT_ENEMY -> {
                 PaperSfx.play("hit", 0.95f, 1f + (duel.combo.coerceAtMost(6) * 0.02f))
                 float?.spawn("-${ev.value}", ENEMY_X, FLOAT_Y, FLOAT_Z, 0.030f)
@@ -516,6 +559,26 @@ private fun drainEvents(duel: PaperDuel, refs: StageRefs) {
             }
             PaperDuel.Kind.DODGE -> PaperSfx.play("swing", 0.45f, 0.75f)
             PaperDuel.Kind.BREAK_ENEMY, PaperDuel.Kind.BREAK_PLAYER -> PaperSfx.play("break", 0.9f, 1f)
+            PaperDuel.Kind.GOAL -> {
+                PaperSfx.play("win", 0.55f, 1.45f)
+                refs.float?.spawn("x", PLAYER_X, FLOAT_Y + 0.055f, FLOAT_Z, 0.020f)
+                refs.goalCard?.let { c -> runCatching { c.destroy() } }
+                val card = try {
+                    PaperLabel.create(
+                        asset = "asset://ui/goal_done.png",
+                        width = 0.26f,
+                        height = 0.26f / 4f,
+                        position = Vector3(0f, 0.02f, 0.24f),
+                    )
+                } catch (t: Throwable) {
+                    android.util.Log.w("PaperStage", "goal card failed: ${t.message}")
+                    null
+                }
+                refs.goalCard = card
+                // 牌要挂进场景：drainEvents 拿不到 content，改用 refs 里存的挂载函数
+                refs.attach?.invoke(card)
+                refs.goalTimer = 1.8f
+            }
             PaperDuel.Kind.WIN -> PaperSfx.play("win", 0.9f, 1f)
             PaperDuel.Kind.LOSE -> PaperSfx.play("lose", 0.9f, 1f)
         }
