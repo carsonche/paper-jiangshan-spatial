@@ -117,6 +117,7 @@ class PaperFloatText(
         return try {
             val tex = TextureResource.load(asset.removePrefix("asset://"), LoadType.FROM_ASSETS)
             val mat = PhysicallyBasedMaterial.create(BlendingMode.MASKED).apply {
+                setOpacityThreshold(0.5f)
                 setBaseColor(Color4(1f, 1f, 1f, 1f))
                 setMetallic(0f)
                 setRoughness(1f)

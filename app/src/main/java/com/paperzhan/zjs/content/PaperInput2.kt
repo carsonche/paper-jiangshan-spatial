@@ -45,6 +45,10 @@ object PaperInput {
     var attackHeld: Boolean = false
         private set
 
+    /** 双手是否都握着把：捏合缩放用，和静音手势已经分开（静音改成双摇杆按下） */
+    var bothGrip: Boolean = false
+        private set
+
     /** 最近一次真实按键的 uptime，用来判断"没人操作"而不是"没有手柄" */
     private var lastInputAt: Long = 0L
 
@@ -53,6 +57,10 @@ object PaperInput {
 
     private var provider: ControllerTrackingProvider? = null
     private var listener: ControllerTrackingProvider.ControllerActionListener? = null
+
+    /** 最近一帧的按键数据：摇杆是模拟量，只能从这里拿 */
+    @Volatile
+    private var lastAction: ControllerActionData? = null
 
     fun start(
         onAttack: () -> Unit,
@@ -81,7 +89,7 @@ object PaperInput {
         // 摇杆左右：只认"越过 0.62 后触发一次，回到 0.34 以内才复位"
         var stickLatched = false
 
-        // 双手握把 = 静音开关，用锁存做边沿，避免按住时连发
+        // 双手摇杆按下 = 静音开关（双手握把让给捏合缩放，不能一个手势两用）
         var muteLatched = false
 
         fun handle(a: ControllerAction?) {
@@ -123,15 +131,17 @@ object PaperInput {
 
         val l = object : ControllerTrackingProvider.ControllerActionListener {
             override fun onControllerAction(data: ControllerActionData) {
+                lastAction = data
                 val a = data.right ?: data.left
                 if (a != null) attackHeld = a.aButtonPressed || a.triggerPressed
-                val bothGrip = data.left?.gripPressed == true && data.right?.gripPressed == true
-                if (bothGrip && !muteLatched) {
+                bothGrip = data.left?.gripPressed == true && data.right?.gripPressed == true
+                val bothStick = data.left?.thumbstickPressed == true && data.right?.thumbstickPressed == true
+                if (bothStick && !muteLatched) {
                     muteLatched = true
                     lastInputAt = SystemClock.uptimeMillis()
                     Log.i(TAG, "action MUTE")
                     main.post { onMute() }
-                } else if (!bothGrip) {
+                } else if (!bothStick) {
                     muteLatched = false
                 }
                 handle(data.right)
@@ -172,6 +182,24 @@ object PaperInput {
     fun rightPose(): com.pico.spatial.tracking.controller.ControllerPose? {
         val d = provider?.latestData ?: return null
         return d.right ?: d.left
+    }
+
+    /** 摇杆模拟量（右手优先）：上下做缩放，左右翻页；没有手柄返回 0 */
+    fun stick(): Pair<Float, Float> {
+        val a: ControllerAction? = lastAction?.let { it.right ?: it.left }
+        val v = a?.thumbstickValue ?: return Pair(0f, 0f)
+        return Pair(v.x, v.y)
+    }
+
+    /** 两只手柄的间距（米）。双手各握一个把、前后拉伸，就是 VR 里的捏合缩放 */
+    fun gripDistance(): Float? {
+        val d = provider?.latestData ?: return null
+        val l = d.left?.position ?: return null
+        val r = d.right?.position ?: return null
+        val dx = l.x - r.x
+        val dy = l.y - r.y
+        val dz = l.z - r.z
+        return kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
     }
 }
 

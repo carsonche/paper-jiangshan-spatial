@@ -84,7 +84,7 @@ private const val FINALE_W = 0.36f
 private const val FLOAT_Y = -0.0594f + 0.155f
 private const val FLOAT_Z = 0.115f
 
-private enum class Screen { SELECT, CHAPTER, FIGHT, FINALE, ROSTER, ARMS, RECRUIT, PAUSE, FORGE }
+private enum class Screen { SELECT, CHAPTER, FIGHT, FINALE, ROSTER, ARMS, RECRUIT, PAUSE, FORGE, CODEX, TUTORIAL }
 
 private class StageRefs {
     var city: Entity? = null
@@ -147,6 +147,43 @@ private class StageRefs {
     var pennant: MutableList<ModelEntity> = ArrayList(2)
     var custom: Boolean = false
     var forgePreviewTimer: Float = 0f
+
+    /** PICO 侧交互层：视角 / 定位 / 图鉴 / 教学 / 记录 / 表演 */
+    var view: PaperView? = null
+    var codex: PaperCodex? = null
+    var tutorial: PaperTutorial? = null
+    var digits: PaperDigits? = null
+    var digitsB: PaperDigits? = null
+    var title: ModelEntity? = null
+    var codexEntry: ModelEntity? = null
+    var tutEntry: ModelEntity? = null
+    var viewPlate: ModelEntity? = null
+    var placePlate: ModelEntity? = null
+    var showcasePlate: ModelEntity? = null
+    var recordPlate: ModelEntity? = null
+
+    /** 表演模式：藏起手牌与提示牌，自动演武，适合录宣传片 */
+    var showcase: Boolean = false
+
+    /** 取证巡演专用时钟：与自动出招的 demoTimer 分开，否则一进战斗就被清零 */
+    var tourClock: Float = 0f
+    /** 双手握把捏合缩放：上一帧两手间距 */
+    var pinchDist: Float = 0f
+    /** 取证用的自动巡演阶段（CHROME_PREVIEW=9 时才有值） */
+    var previewStage: Int = 0
+
+    /** 本局已打时间（秒），用来记最快通关 */
+    var fightClock: Float = 0f
+    /** 会武当前连胜 / 历史最佳 / 最快通关（秒） */
+    var streak: Int = 0
+    var bestStreak: Int = 0
+    var bestClear: Int = 0
+
+    /** 图鉴收集：见过/用过即解锁 */
+    val heroSeen = HashSet<Int>()
+    val armSeen = HashSet<Int>()
+    val mapSeen = HashSet<Int>()
+    val duelSeen = HashSet<Int>()
 }
 
 @Composable
@@ -309,6 +346,52 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 android.util.Log.w("PaperStage", "forge entry failed: ${t.message}")
                 null
             }
+            // ---- PICO 侧交互层：视角、定位、图鉴、教学、记录、表演 ----
+            refs.view = PaperView(baseY = WORLD_Y)
+            refs.digits = PaperDigits(
+                add = { e -> content.addEntity(e) },
+                remove = { e -> runCatching { e.destroy() } },
+            )
+            refs.digitsB = PaperDigits(
+                add = { e -> content.addEntity(e) },
+                remove = { e -> runCatching { e.destroy() } },
+            )
+            refs.codex = PaperCodex(
+                add = { e -> content.addEntity(e) },
+                remove = { e -> runCatching { e.destroy() } },
+                digits = refs.digits!!,
+                unlocked = { cat -> unlockedCount(refs, cat) },
+            )
+            refs.tutorial = PaperTutorial(
+                add = { e -> content.addEntity(e) },
+                remove = { e -> runCatching { e.destroy() } },
+                digits = refs.digits!!,
+            )
+
+            /** 造一块 3D 纸牌；失败返回 null，不让一块装饰牌拖垮整个场景 */
+            fun plate(asset: String, w: Float, aspect: Float, x: Float, y: Float): ModelEntity? = try {
+                PaperLabel.create(
+                    asset = asset,
+                    width = w,
+                    height = w * aspect,
+                    position = Vector3(x, y, 0.235f),
+                ).also { content.addEntity(it) }
+            } catch (t: Throwable) {
+                android.util.Log.w("PaperStage", "plate $asset failed: ${t.message}")
+                null
+            }
+
+            // 选将页顶部：图鉴 / 教学（中间是自创武将）
+            refs.codexEntry = plate("asset://ui/plate_codex.png", 0.220f, 180f / 360f, -0.270f, 0.340f)
+            refs.tutEntry = plate("asset://ui/plate_tut_entry.png", 0.220f, 180f / 360f, 0.270f, 0.340f)
+            // 右下角常驻：视角 / 定位
+            refs.viewPlate = plate("asset://ui/plate_view.png", 0.200f, 140f / 300f, 0.315f, -0.280f)
+            refs.placePlate = plate("asset://ui/plate_place.png", 0.200f, 140f / 300f, 0.315f, -0.345f)
+            // 暂停页：表演模式
+            refs.showcasePlate = plate("asset://ui/plate_showcase.png", 0.300f, 170f / 460f, 0f, -0.250f)
+            // 会武页底部：连胜 / 最快通关
+            refs.recordPlate = plate("asset://ui/plate_record.png", 0.700f, 240f / 820f, 0f, -0.300f)
+
             // 舆图摆件：照 maps.json 的坐标用纸盒摆楼阁/茶楼/纸墙/门楼/塔
             refs.mapProps = PaperMapProps(
                 cityScale = CITY_SCALE,
@@ -322,19 +405,41 @@ fun PaperStage(modifier: Modifier = Modifier) {
             refs.weaponIndex = refs.prefs?.getInt("weapon", -1) ?: -1
             if (refs.weaponIndex >= 0) duel.equipWeapon(refs.weaponIndex)
 
+            /** 图鉴收集与会武记录：一次写四个集合并回读，换进程不丢 */
+            fun saveSeen() {
+                refs.prefs?.edit()
+                    ?.putString("seen_hero", refs.heroSeen.joinToString(","))
+                    ?.putString("seen_arm", refs.armSeen.joinToString(","))
+                    ?.putString("seen_map", refs.mapSeen.joinToString(","))
+                    ?.putString("seen_duel", refs.duelSeen.joinToString(","))
+                    ?.putInt("best_streak", refs.bestStreak)
+                    ?.putInt("best_clear", refs.bestClear)
+                    ?.apply()
+            }
+            fun loadSeen(key: String, into: MutableSet<Int>) {
+                refs.prefs?.getString(key, "")?.split(",")?.forEach { t ->
+                    t.trim().toIntOrNull()?.let { into.add(it) }
+                }
+            }
+            loadSeen("seen_hero", refs.heroSeen)
+            loadSeen("seen_arm", refs.armSeen)
+            loadSeen("seen_map", refs.mapSeen)
+            loadSeen("seen_duel", refs.duelSeen)
+            refs.bestStreak = refs.prefs?.getInt("best_streak", 0) ?: 0
+            refs.bestClear = refs.prefs?.getInt("best_clear", 0) ?: 0
+
             // 手牌：四张立在沙盘前沿的纸牌，出哪张弹哪张
             refs.hand = PaperHand(add = { e -> content.addEntity(e) }).also { it.create() }
 
             // 标题牌 + 操作提示牌：字都烘在纹理里，避免 2D 面板在容器里不显示的老问题
             try {
-                content.addEntity(
-                    PaperLabel.create(
-                        asset = "asset://ui/plate_title.png",
-                        width = TITLE_W,
-                        height = TITLE_W / 4f,
-                        position = Vector3(0f, TITLE_Y, PLATE_Z),
-                    )
+                refs.title = PaperLabel.create(
+                    asset = "asset://ui/plate_title.png",
+                    width = TITLE_W,
+                    height = TITLE_W / 4f,
+                    position = Vector3(0f, TITLE_Y, PLATE_Z),
                 )
+                refs.title?.let { content.addEntity(it) }
                 val hint = PaperLabel.create(
                     asset = "asset://ui/plate_hint.png",
                     width = HINT_W,
@@ -454,6 +559,8 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 val w = PaperWeapons.at(idx)
                 refs.weaponIndex = w.id
                 duel.equipWeapon(w.id)
+                refs.armSeen.add(w.id)
+                saveSeen()
                 refs.prefs?.edit()?.putInt("weapon", w.id)?.apply()
                 PaperSfx.play("strike", 0.8f, 1.1f)
                 android.util.Log.i("PaperStage", "\u88c5\u5907 ${w.name}")
@@ -521,6 +628,9 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 val d = PaperDuels.at(i)
                 refs.mode = 1
                 refs.duelIndex = i
+                refs.duelSeen.add(i)
+                saveSeen()
+                refs.fightClock = 0f
                 refs.chapter = d.chapter.coerceIn(0, PaperStory.count - 1)
                 val ch = PaperStory.CHAPTERS[refs.chapter]
                 val tier = when {
@@ -545,11 +655,91 @@ fun PaperStage(modifier: Modifier = Modifier) {
             fun recruitAdvance() {
                 if (duel.phase == PaperDuel.Phase.WIN) {
                     refs.duelWins = (refs.duelWins + 1).coerceAtMost(PaperDuels.count)
+                    refs.streak += 1
+                    if (refs.streak > refs.bestStreak) refs.bestStreak = refs.streak
                     refs.prefs?.edit()?.putInt("duel_wins", refs.duelWins)?.apply()
+                    saveSeen()
                     refs.duelIndex = refs.duelWins
                     PaperSfx.play("chime", 0.9f, 1f)
                 }
                 openRecruit()
+            }
+
+            /** 图鉴：四类纸牌一页一张，收集度用纸数字写在页脚 */
+            fun openCodex(startCat: Int = 0) {
+                refs.screen = Screen.CODEX
+                refs.cards?.hideAll()
+                refs.hand?.setVisible(false)
+                refs.book?.close()
+                refs.tutorial?.close()
+                refs.codex?.open(startCat)
+                PaperSfx.play("fold", 0.8f, 1f)
+            }
+
+            fun closeCodex() {
+                refs.codex?.close()
+                backToSelect()
+            }
+
+            /** 教学三页：翻完落一个 tut_done，之后从「教学」牌随时重看 */
+            fun openTutorial(start: Int = 0) {
+                refs.chapterTimer = 0f
+                refs.screen = Screen.TUTORIAL
+                refs.cards?.hideAll()
+                refs.hand?.setVisible(false)
+                refs.book?.close()
+                refs.codex?.close()
+                refs.tutorial?.open(start)
+                PaperSfx.play("fold", 0.7f, 1.05f)
+            }
+
+            fun nextTutorial() {
+                val t = refs.tutorial ?: return
+                if (t.next()) {
+                    t.close()
+                    refs.screen = Screen.SELECT
+                    refs.cards?.showSelect(refs.selected)
+                    refs.prefs?.edit()?.putBoolean("tut_done", true)?.apply()
+                    PaperSfx.play("fold", 0.7f, 1.1f)
+                }
+            }
+
+            /** 视角：平视 <-> 45° 俯瞰；定位：案头 / 眼前 / 近观 */
+            fun toggleView() {
+                refs.view?.toggleTop()
+                PaperSfx.play("fold", 0.6f, if (refs.view?.top == true) 0.92f else 1.18f)
+            }
+
+            fun cyclePlace() {
+                refs.view?.cyclePlace()
+                PaperSfx.play("fold", 0.6f, 1.05f)
+            }
+
+            /** 表演模式：收起手牌/提示/标题，自动演武，适合录屏与路演循环播放 */
+            fun openShowcase() {
+                android.util.Log.i("PaperStage", "showcase on")
+                if (duel.phase != PaperDuel.Phase.FIGHT) refs.advance?.invoke()
+                // 表演模式必须是"干净舞台"：图鉴/教学/册页一律收起，否则纸页会盖在纸城上
+                refs.codex?.close()
+                refs.tutorial?.close()
+                refs.book?.close()
+                refs.goalCard?.let { c -> runCatching { c.destroy() } }
+                refs.goalCard = null
+                refs.showcase = true
+                refs.cards?.hideAll()
+                refs.hand?.setVisible(false)
+                refs.screen = Screen.FIGHT
+                refs.resultTimer = 0f
+                refs.prefs?.edit()?.putBoolean("showcase", true)?.apply()
+                PaperSfx.play("chime", 0.8f, 1f)
+            }
+
+            fun exitShowcase() {
+                refs.showcase = false
+                refs.screen = Screen.PAUSE
+                refs.cards?.showPause()
+                refs.hand?.setVisible(false)
+                PaperSfx.play("fold", 0.6f, 0.9f)
             }
 
             fun openPause() {
@@ -591,6 +781,10 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 refs.resultTimer = 0f
                 val ch = PaperStory.CHAPTERS[refs.chapter]
                 val tier = PaperStory.tierOf(refs.chapter)
+                refs.heroSeen.add(refs.selected)
+                refs.mapSeen.add(ch.mapIdx)
+                saveSeen()
+                refs.fightClock = 0f
                 refs.screen = Screen.CHAPTER
                 refs.cards?.hideAll()
                 refs.hand?.setVisible(false)
@@ -606,6 +800,7 @@ fun PaperStage(modifier: Modifier = Modifier) {
             fun beginFight() {
                 refs.chapterTimer = 0f
                 refs.resultTimer = 0f
+                refs.fightClock = 0f
                 refs.chapterCard?.let { c -> runCatching { c.destroy() } }
                 refs.chapterCard = null
                 refs.screen = Screen.FIGHT
@@ -623,6 +818,11 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 }
                 when (duel.phase) {
                     PaperDuel.Phase.WIN -> {
+                        val used = refs.fightClock.toInt()
+                        if (used > 0 && (refs.bestClear <= 0 || used < refs.bestClear)) {
+                            refs.bestClear = used
+                            saveSeen()
+                        }
                         if (refs.chapter >= PaperStory.count - 1) {
                             refs.screen = Screen.FINALE
                             refs.chapterTimer = 0f
@@ -708,6 +908,43 @@ fun PaperStage(modifier: Modifier = Modifier) {
                         advanceFromResult()
                         return true
                     }
+                    id == "codex" -> {
+                        if (refs.screen != Screen.SELECT) return false
+                        openCodex(0)
+                        return true
+                    }
+                    id == "tutEntry" -> {
+                        if (refs.screen != Screen.SELECT) return false
+                        openTutorial(0)
+                        return true
+                    }
+                    id == "view" -> {
+                        toggleView()
+                        return true
+                    }
+                    id == "place" -> {
+                        cyclePlace()
+                        return true
+                    }
+                    id == "showcase" -> {
+                        if (refs.screen != Screen.PAUSE) return false
+                        openShowcase()
+                        return true
+                    }
+                    id == "tut" -> {
+                        if (refs.screen != Screen.TUTORIAL) return false
+                        nextTutorial()
+                        return true
+                    }
+                    id == "codexBack" -> {
+                        if (refs.screen != Screen.CODEX) return false
+                        closeCodex()
+                        return true
+                    }
+                    id.startsWith("cx") || id == "codexL" || id == "codexR" -> {
+                        if (refs.screen != Screen.CODEX) return false
+                        return refs.codex?.click(id) ?: false
+                    }
                     id == "forge" -> {
                         if (refs.screen != Screen.SELECT) return false
                         openForge()
@@ -727,10 +964,14 @@ fun PaperStage(modifier: Modifier = Modifier) {
             }
 
             // 手柄：A/扳机=进攻（选将=出战），握把=格挡，B/摇杆按下=闪避，X=绝技，Y=推进
+            // 表演模式里任意键先退出；教学页任意键翻页；图鉴用左右摇杆翻页
             PaperInput.start(
                 onAttack = {
-                    if (!clickAtHover()) {
+                    if (refs.showcase) { exitShowcase() }
+                    else if (!clickAtHover()) {
                         when (refs.screen) {
+                            Screen.TUTORIAL -> nextTutorial()
+                            Screen.CODEX -> refs.codex?.turn(1)
                             Screen.SELECT -> startChapter(0)
                             Screen.CHAPTER -> beginFight()
                             Screen.FINALE -> backToSelect()
@@ -750,51 +991,66 @@ fun PaperStage(modifier: Modifier = Modifier) {
                     }
                 },
                 onGuard = {
-                    when (refs.screen) {
+                    when {
+                        refs.showcase -> exitShowcase()
+                        refs.screen == Screen.TUTORIAL -> nextTutorial()
+                        refs.screen == Screen.CODEX -> refs.codex?.turn(1)
                         // 选将界面握把 = 兵器谱；册页里握把 = 返回
-                        Screen.SELECT -> openBook(false)
-                        Screen.ROSTER, Screen.ARMS -> closeBook()
-                        else -> if (refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT) {
+                        refs.screen == Screen.SELECT -> openBook(false)
+                        refs.screen == Screen.ROSTER || refs.screen == Screen.ARMS -> closeBook()
+                        refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT -> {
                             refs.hand?.play(1); duel.guard()
                         }
                     }
                 },
                 onDodge = {
-                    when (refs.screen) {
-                        Screen.SELECT -> openForge()
-                        Screen.FORGE -> closeForge()
-                        Screen.ROSTER, Screen.ARMS, Screen.RECRUIT, Screen.PAUSE -> backToSelect()
-                        Screen.FINALE -> backToSelect()
-                        else -> if (refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT) {
+                    when {
+                        refs.showcase -> exitShowcase()
+                        refs.screen == Screen.TUTORIAL -> nextTutorial()
+                        refs.screen == Screen.CODEX -> closeCodex()
+                        refs.screen == Screen.SELECT -> openForge()
+                        refs.screen == Screen.FORGE -> closeForge()
+                        refs.screen == Screen.ROSTER || refs.screen == Screen.ARMS ||
+                            refs.screen == Screen.RECRUIT || refs.screen == Screen.PAUSE -> backToSelect()
+                        refs.screen == Screen.FINALE -> backToSelect()
+                        refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT -> {
                             refs.hand?.play(2); duel.dodge()
                         }
                     }
                 },
                 onSpecial = {
-                    when (refs.screen) {
-                        Screen.SELECT -> openBook(true)
-                        Screen.CHAPTER -> beginFight()
-                        Screen.ROSTER, Screen.ARMS -> refs.book?.turn(1)
-                        Screen.RECRUIT, Screen.PAUSE -> backToSelect()
-                        else -> if (refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT) {
+                    when {
+                        refs.showcase -> exitShowcase()
+                        refs.screen == Screen.TUTORIAL -> nextTutorial()
+                        refs.screen == Screen.CODEX -> closeCodex()
+                        refs.screen == Screen.SELECT -> openBook(true)
+                        refs.screen == Screen.CHAPTER -> beginFight()
+                        refs.screen == Screen.ROSTER || refs.screen == Screen.ARMS -> refs.book?.turn(1)
+                        refs.screen == Screen.RECRUIT || refs.screen == Screen.PAUSE -> backToSelect()
+                        refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT -> {
                             refs.hand?.play(3)
                             if (duel.specialReady) duel.special()
                         }
                     }
                 },
                 onRestart = {
-                    when (refs.screen) {
-                        Screen.SELECT -> openRecruit()
-                        Screen.CHAPTER -> beginFight()
-                        Screen.FINALE -> backToSelect()
-                        Screen.FIGHT -> openPause()
-                        Screen.PAUSE -> resumeFight()
-                        Screen.FORGE -> closeForge()
-                        Screen.ROSTER, Screen.ARMS, Screen.RECRUIT -> backToSelect()
+                    when {
+                        refs.showcase -> exitShowcase()
+                        refs.screen == Screen.TUTORIAL -> nextTutorial()
+                        refs.screen == Screen.CODEX -> closeCodex()
+                        refs.screen == Screen.SELECT -> openRecruit()
+                        refs.screen == Screen.CHAPTER -> beginFight()
+                        refs.screen == Screen.FINALE -> backToSelect()
+                        refs.screen == Screen.FIGHT -> openPause()
+                        refs.screen == Screen.PAUSE -> resumeFight()
+                        refs.screen == Screen.FORGE -> closeForge()
+                        refs.screen == Screen.ROSTER || refs.screen == Screen.ARMS ||
+                            refs.screen == Screen.RECRUIT -> backToSelect()
                     }
                 },
                 onPrev = {
                     when (refs.screen) {
+                        Screen.CODEX -> refs.codex?.turn(-1)
                         Screen.SELECT -> { refs.cards?.turnPage(-1); PaperSfx.play("fold", 0.5f, 1.2f) }
                         Screen.ROSTER, Screen.ARMS -> { refs.book?.turn(-1); PaperSfx.play("fold", 0.5f, 1.2f) }
                         else -> Unit
@@ -802,13 +1058,13 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 },
                 onNext = {
                     when (refs.screen) {
+                        Screen.CODEX -> refs.codex?.turn(1)
                         Screen.SELECT -> { refs.cards?.turnPage(1); PaperSfx.play("fold", 0.5f, 0.95f) }
                         Screen.ROSTER, Screen.ARMS -> { refs.book?.turn(1); PaperSfx.play("fold", 0.5f, 0.95f) }
                         else -> Unit
                     }
                 },
-                // 两只手同时握把 = 静音开关（原版是界面上的静音按钮，Spatial 没有射线点击，
-                // 只能借一个不冲突的手势；单握把仍然是格挡，不受影响）
+                // 两只手同时按下摇杆 = 静音开关；双手握把让给捏合缩放，不再兼任静音
                 onMute = {
                     val m = PaperMusic.toggleMute()
                     PaperSfx.play("guard", 0.6f, if (m) 0.7f else 1.5f)
@@ -819,10 +1075,16 @@ fun PaperStage(modifier: Modifier = Modifier) {
             refs.beginFight = { beginFight() }
             refs.advance = { advanceFromResult() }
 
-            // 开局先进选将界面
+            // 开局先进选将界面；第一次来先看三页教学
             refs.screen = Screen.SELECT
             refs.cards?.showSelect(refs.selected)
+            val firstRun = refs.prefs?.getBoolean("tut_done", false) != true
+            if (firstRun && CHROME_PREVIEW == 0) openTutorial(0)
             if (FORGE_PREVIEW) openForge()
+            if (CHROME_PREVIEW == 1) openCodex(0)
+            if (CHROME_PREVIEW == 2) openTutorial(0)
+            if (CHROME_PREVIEW == 3) openShowcase()
+            if (CHROME_PREVIEW == 4) refs.view?.toggleTop()
             syncScene(duel, refs, 0.016f)
 
             // 真正的驱动：主线程 Handler 30Hz。2D 内容不显示时 Compose 的帧循环和
@@ -830,7 +1092,17 @@ fun PaperStage(modifier: Modifier = Modifier) {
             val main = android.os.Handler(android.os.Looper.getMainLooper())
             val ticker = object : Runnable {
                 private var last = 0L
+                private var dbg = 0
                 override fun run() {
+                    dbg++
+                    if (dbg % 60 == 0) {
+                        val ty = refs.title?.components?.get(TransformComponent::class.java)?.position?.y ?: -99f
+                        android.util.Log.i(
+                            "PaperStage",
+                            "dbg screen=" + refs.screen + " show=" + refs.showcase + " ty=" + ty +
+                                " stage=" + refs.previewStage + " top=" + (refs.view?.top == true),
+                        )
+                    }
                     val now = System.nanoTime()
                     val dt = if (last == 0L) 0.033f
                     else ((now - last) / 1_000_000_000f).coerceIn(0f, 0.1f)
@@ -841,6 +1113,74 @@ fun PaperStage(modifier: Modifier = Modifier) {
                         else PaperMusic.WORLD
                     )
                     PaperMusic.update(dt)
+
+                    // 取证巡演：2s 图鉴 → 10s 教学第二页 → 18s 第三页 → 26s 表演 → 34s 俯视
+                    if (CHROME_PREVIEW == 9) {
+                        refs.tourClock += dt
+                        val t = refs.tourClock
+                        when {
+                            refs.previewStage == 0 && t > 1f -> { openCodex(0); refs.previewStage = 1 }
+                            refs.previewStage == 1 && t > 9f -> { openTutorial(0); refs.previewStage = 2 }
+                            refs.previewStage == 2 && t > 17f -> { openTutorial(2); refs.previewStage = 3 }
+                            refs.previewStage == 3 && t > 25f -> { openShowcase(); refs.previewStage = 4 }
+                            refs.previewStage == 4 && t > 38f -> {
+                                refs.view?.toggleTop()
+                                refs.chapterCard?.let { c -> runCatching { c.destroy() } }
+                                refs.chapterCard = null
+                                refs.screen = Screen.FIGHT
+                                refs.previewStage = 5
+                            }
+                        }
+                    }
+
+                    // 视角与定位：只动 world 容器，纸牌 UI 保持正对观众
+                    refs.view?.apply(world, dt)
+                    // 摇杆上下 = 连续缩放；双手各握一个把前后拉 = VR 里的捏合缩放
+                    val sy = PaperInput.stick().second
+                    if ((refs.screen == Screen.FIGHT || refs.screen == Screen.SELECT) && kotlin.math.abs(sy) > 0.55f) {
+                        refs.view?.zoomBy(sy * dt * 0.55f)
+                    }
+                    val gd = PaperInput.gripDistance()
+                    if (PaperInput.bothGrip && gd != null && gd > 0.02f) {
+                        val lastD = refs.pinchDist
+                        if (lastD > 0.02f) refs.view?.zoomBy((gd / lastD - 1f) * 1.6f)
+                        refs.pinchDist = gd
+                    } else {
+                        refs.pinchDist = 0f
+                    }
+
+                    // 入口牌 / 底部纸牌：按屏幕收放（纸牌 isVisible 不可靠，一律用位移）
+                    fun lay(e: Entity?, on: Boolean, x: Float, y: Float, z: Float = 0.235f) {
+                        e?.components[TransformComponent::class.java]?.setPosition(
+                            Vector3(x, if (on) y else y - 3f, z)
+                        )
+                    }
+                    val onSelect = refs.screen == Screen.SELECT && !refs.showcase
+                    lay(refs.codexEntry, onSelect, -0.270f, 0.340f)
+                    lay(refs.tutEntry, onSelect, 0.270f, 0.340f)
+                    val onPlay = (refs.screen == Screen.FIGHT || refs.screen == Screen.SELECT ||
+                        refs.screen == Screen.PAUSE) && !refs.showcase
+                    lay(refs.viewPlate, onPlay, 0.315f, -0.280f)
+                    lay(refs.placePlate, onPlay, 0.315f, -0.345f)
+                    lay(refs.showcasePlate, refs.screen == Screen.PAUSE, 0f, -0.250f)
+                    lay(refs.recordPlate, refs.screen == Screen.RECRUIT, 0f, -0.300f)
+                    // 表演模式 / 图鉴 / 教学：收起标题与提示牌，别和纸牌打架
+                    val plain = !refs.showcase && refs.screen != Screen.CODEX && refs.screen != Screen.TUTORIAL
+                    lay(refs.title, plain, 0f, TITLE_Y, PLATE_Z)
+                    lay(refs.hint, plain, 0f, HINT_Y, 0.26f)
+                    if (refs.showcase) {
+                        refs.hand?.setVisible(false)
+                        refs.cards?.hideAll()
+                    }
+                    // 会武页脚：当前连胜 / 最快通关
+                    if (refs.screen == Screen.RECRUIT) {
+                        refs.digits?.show(refs.streak.toString(), 0.240f, -0.262f, 0.235f, 0.060f)
+                        refs.digitsB?.show(refs.bestClear.toString(), 0.240f, -0.340f, 0.235f, 0.060f)
+                    } else if (refs.screen != Screen.CODEX && refs.screen != Screen.TUTORIAL) {
+                        refs.digits?.clear()
+                        refs.digitsB?.clear()
+                    }
+
                     // 入口牌只在选将页：靠位置收起（纸牌实体的 isVisible 不一定生效）
                     refs.forgeEntry?.components[TransformComponent::class.java]?.setPosition(
                         Vector3(
@@ -867,10 +1207,18 @@ fun PaperStage(modifier: Modifier = Modifier) {
                             refs.beginFight?.invoke()
                         }
                     }
+                    if (refs.screen == Screen.TUTORIAL) {
+                        // 没人按键就 9 秒翻一页，模拟器与纯手势设备也能看完
+                        refs.chapterTimer += dt
+                        if (refs.chapterTimer > 9f) {
+                            refs.chapterTimer = 0f
+                            nextTutorial()
+                        }
+                    }
                     if (refs.screen == Screen.FIGHT) {
                         // 没有可用手柄时（模拟器 / 纯手势设备）跑自动演示：替玩家出招，
                         // 保证画面里能看到伤害数字、连击、破墙与音效，不至于站着挨打。
-                        if (PaperInput.idleFor(6000L)) {
+                        if (refs.showcase || PaperInput.idleFor(6000L)) {
                             refs.demoTimer += dt
                             if (refs.demoTimer > 0.62f) {
                                 refs.demoTimer = 0f
@@ -889,9 +1237,12 @@ fun PaperStage(modifier: Modifier = Modifier) {
                             duel.attack()
                         }
                         duel.tick(dt)
+                        refs.fightClock += dt
                         if (duel.phase != PaperDuel.Phase.FIGHT) {
                             refs.resultTimer += dt
-                            if (PaperInput.idleFor(6000L) && refs.resultTimer > 3.6f) {
+                            if ((refs.showcase && refs.resultTimer > 2.4f) ||
+                                (PaperInput.idleFor(6000L) && refs.resultTimer > 3.6f)
+                            ) {
                                 refs.advance?.invoke()
                             }
                         }
@@ -920,6 +1271,31 @@ fun PaperStage(modifier: Modifier = Modifier) {
                                 )
                             )
                         }
+                        if (refs.screen == Screen.SELECT) {
+                            targets.add(
+                                PaperRay.Target("codex", Vector3(-0.270f, 0.340f, 0.235f), 0.110f, 0.055f)
+                            )
+                            targets.add(
+                                PaperRay.Target("tutEntry", Vector3(0.270f, 0.340f, 0.235f), 0.110f, 0.055f)
+                            )
+                        }
+                        val dock = refs.screen == Screen.FIGHT || refs.screen == Screen.SELECT ||
+                            refs.screen == Screen.PAUSE
+                        if (dock && !refs.showcase) {
+                            targets.add(
+                                PaperRay.Target("view", Vector3(0.315f, -0.280f, 0.235f), 0.100f, 0.0467f)
+                            )
+                            targets.add(
+                                PaperRay.Target("place", Vector3(0.315f, -0.345f, 0.235f), 0.100f, 0.0467f)
+                            )
+                        }
+                        if (refs.screen == Screen.PAUSE) {
+                            targets.add(
+                                PaperRay.Target("showcase", Vector3(0f, -0.250f, 0.235f), 0.150f, 0.0554f)
+                            )
+                        }
+                        if (refs.screen == Screen.CODEX) refs.codex?.targets()?.let { targets.addAll(it) }
+                        if (refs.screen == Screen.TUTORIAL) refs.tutorial?.targets()?.let { targets.addAll(it) }
                         if (refs.screen == Screen.CHAPTER && refs.chapterCard != null) {
                             targets.add(
                                 PaperRay.Target(
@@ -974,6 +1350,7 @@ private fun drainEvents(duel: PaperDuel, refs: StageRefs) {
             }
             PaperDuel.Kind.HIT_ENEMY -> {
                 PaperSfx.play("strike", 0.95f, 1f + (duel.combo.coerceAtMost(6) * 0.02f))
+                PaperHaptics.light()
                 float?.spawn("-${ev.value}", ENEMY_X, FLOAT_Y, FLOAT_Z, 0.030f)
                 if (duel.combo >= 2) {
                     float?.spawn("x${duel.combo}", ENEMY_X - 0.055f, FLOAT_Y + 0.035f, FLOAT_Z, 0.022f)
@@ -986,10 +1363,14 @@ private fun drainEvents(duel: PaperDuel, refs: StageRefs) {
             PaperDuel.Kind.GUARD -> PaperSfx.play("guard", 0.9f, 1f)
             PaperDuel.Kind.PERFECT -> {
                 PaperSfx.play("guard", 1f, 1.5f)
+                PaperHaptics.perfect()
                 float?.spawn("x", PLAYER_X, FLOAT_Y, FLOAT_Z, 0.018f)
             }
             PaperDuel.Kind.DODGE -> PaperSfx.play("swing", 0.45f, 0.75f)
-            PaperDuel.Kind.BREAK_ENEMY, PaperDuel.Kind.BREAK_PLAYER -> PaperSfx.play("break", 0.9f, 1f)
+            PaperDuel.Kind.BREAK_ENEMY, PaperDuel.Kind.BREAK_PLAYER -> {
+                PaperSfx.play("break", 0.9f, 1f)
+                PaperHaptics.heavy()
+            }
             PaperDuel.Kind.GOAL -> {
                 PaperSfx.play("win", 0.55f, 1.45f)
                 refs.float?.spawn("x", PLAYER_X, FLOAT_Y + 0.055f, FLOAT_Z, 0.020f)
@@ -1110,9 +1491,20 @@ private const val PLAYER_FACE = 90f
 private const val ENEMY_FACE = -90f
 
 /** 选将页顶部的「自创武将」入口牌 */
-private const val FORGE_ENTRY_W = 0.110f
+private const val FORGE_ENTRY_W = 0.220f
 private const val FORGE_ENTRY_X = 0f
-private const val FORGE_ENTRY_Y = 0.128f
+private const val FORGE_ENTRY_Y = 0.340f
 
 /** 临时验证开关：直接进捷制界面，四秒后自动上阵 */
 private const val FORGE_PREVIEW = false
+
+/** 演示/取证开关：1 图鉴，2 教学，3 表演模式，4 俯视；0 = 正常进入 */
+private const val CHROME_PREVIEW = 0
+
+/** 图鉴收集度：见过即解锁，按类别取集合大小 */
+private fun unlockedCount(refs: StageRefs, cat: Int): Int = when (cat) {
+    0 -> refs.heroSeen.size
+    1 -> refs.armSeen.size
+    2 -> refs.mapSeen.size
+    else -> refs.duelSeen.size
+}

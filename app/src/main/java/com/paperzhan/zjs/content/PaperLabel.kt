@@ -32,6 +32,8 @@ object PaperLabel {
         val path = asset.removePrefix("asset://")
         val texture = TextureResource.load(path, LoadType.FROM_ASSETS)
         val material = PhysicallyBasedMaterial.create(if (masked) BlendingMode.MASKED else BlendingMode.OPAQUE).apply {
+            // MASKED 的默认阈值是 0，透明像素不会被丢弃，纸片会渲染成一整块黑底
+            if (masked) setOpacityThreshold(0.5f)
             setBaseColor(Color4(1f, 1f, 1f, 1f))
             setMetallic(0f)
             setRoughness(0.9f)
