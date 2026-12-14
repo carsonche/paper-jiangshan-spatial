@@ -60,7 +60,7 @@ version:
 build:
   repo_url: https://github.com/carsonche/paper-jiangshan-spatial
   repo_visibility: public
-  commit_sha: "f133bdf44153b031832a9c66c46ad95eb885985d"
+  commit_sha: "8f479edbe87820961c160a72258611f486ae31f3"
   tech_stack: android_spatial
   ai_tool: Doubao Agent
   ai_model: doubao-seed
