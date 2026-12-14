@@ -1,4 +1,4 @@
-plugins {
+﻿plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.compose.compiler)
@@ -12,8 +12,8 @@ android {
         applicationId = "com.paperzhan.zjs"
         minSdk = 35
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.0.8"
+        versionCode = 10
+        versionName = "1.0.9"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters.add("arm64-v8a") }
@@ -39,7 +39,7 @@ android {
         compose = true
     }
 
-    // SoundPool 要用 openFd 读 assets，wav 不能被打进压缩包
+    // SoundPool 瑕佺敤 openFd 璇?assets锛寃av 涓嶈兘琚墦杩涘帇缂╁寘
     androidResources {
         noCompress += "wav"
     }
@@ -71,3 +71,4 @@ configurations.all {
         exclude("androidx.compose.foundation", "foundation")
     }
 }
+

@@ -94,6 +94,8 @@ private class StageRefs {
     var bars: PaperBars? = null
     var float: PaperFloatText? = null
     var cards: PaperCards? = null
+    /** 手把手教学：真打时五步引导 */
+    var coach: PaperCoach? = null
     var hand: PaperHand? = null
     var skillFx: PaperSkillFx? = null
     var ray: PaperRay? = null
@@ -107,6 +109,8 @@ private class StageRefs {
     var selectElapsed: Float = 0f
     var demoTimer: Float = 0f
     var demoHits: Int = 0
+    /** 演示里的横向走位方向（-1/0/1），只是给取证画面用 */
+    var demoLane: Float = 0f
     var keyLight: Entity? = null
     var fillLight: Entity? = null
     var lastRound: Int = 0
@@ -293,6 +297,7 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 sideX = -(WALL_X + 0.030f),
                 robe = Color4(0.62f, 0.20f, 0.16f, 1f),
                 face = PLAYER_FACE,
+                kinds = Troops.squad(duel.chapterIndex, false),
             )
             refs.troopsE = PaperTroops.create(
                 add = { e -> world.addChild(e) },
@@ -300,6 +305,7 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 sideX = (WALL_X + 0.030f),
                 robe = Color4(0.26f, 0.30f, 0.29f, 1f),
                 face = ENEMY_FACE,
+                kinds = Troops.squad(duel.chapterIndex, true),
             )
 
             // 绝技纸片：和飘字共用同一套"短暂实体"策略
@@ -322,6 +328,11 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 add = { e -> content.addEntity(e) },
                 remove = { e -> runCatching { e.destroy() } },
             )
+            // 手把手教学：五张引导牌，真打时按动作推进
+            refs.coach = PaperCoach(
+                add = { e -> content.addEntity(e) },
+                remove = { e -> runCatching { e.destroy() } },
+            ).also { it.build() }
             // 手柄射线：纸屑光点 + 矩形命中，点 3D UI 用
             refs.ray = PaperRay(add = { e -> content.addEntity(e) })
 
@@ -624,7 +635,32 @@ fun PaperStage(modifier: Modifier = Modifier) {
             }
 
             /** 开一场会武：对手与章数照 recruit-duels.json，档位随场次递增 */
-            fun startDuel(i: Int) {
+            /**
+             * 换章 / 换场：兵种会变（每章三兵取自 Troops.KINDS 的连续段），
+             * 所以兵阵要整批重建，否则第二关还是第一关那三个剪影。
+             */
+            fun rebuildTroops() {
+                refs.troopsP.forEach { t -> runCatching { world.removeChild(t.root); t.root.destroy() } }
+                refs.troopsE.forEach { t -> runCatching { world.removeChild(t.root); t.root.destroy() } }
+                refs.troopsP = PaperTroops.create(
+                    add = { e -> world.addChild(e) },
+                    groundY = GROUND_Y,
+                    sideX = -(WALL_X + 0.030f),
+                    robe = Color4(0.62f, 0.20f, 0.16f, 1f),
+                    face = PLAYER_FACE,
+                    kinds = Troops.squad(duel.chapterIndex, false),
+                )
+                refs.troopsE = PaperTroops.create(
+                    add = { e -> world.addChild(e) },
+                    groundY = GROUND_Y,
+                    sideX = (WALL_X + 0.030f),
+                    robe = Color4(0.26f, 0.30f, 0.29f, 1f),
+                    face = ENEMY_FACE,
+                    kinds = Troops.squad(duel.chapterIndex, true),
+                )
+            }
+
+                        fun startDuel(i: Int) {
                 val d = PaperDuels.at(i)
                 refs.mode = 1
                 refs.duelIndex = i
@@ -648,6 +684,7 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 applyMood(tier, ch.mapIdx)
                 duel.newChapter(refs.selected, d.enemyIdx, 100f + i * 6f, 120f, tier, refs.chapter)
                 refs.lastPhase = PaperDuel.Phase.FIGHT
+                rebuildTroops()
                 PaperSfx.play("strike", 0.8f, 0.95f)
             }
 
@@ -775,7 +812,7 @@ fun PaperStage(modifier: Modifier = Modifier) {
             }
 
             /** 进第 index 章：摆章卡，敌方血量与时长按原版 story.json */
-            fun startChapter(index: Int) {
+fun startChapter(index: Int) {
                 refs.chapter = index.coerceIn(0, PaperStory.count - 1)
                 refs.chapterTimer = 0f
                 refs.resultTimer = 0f
@@ -790,6 +827,7 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 refs.hand?.setVisible(false)
                 duel.newChapter(refs.selected, ch.enemyIdx, ch.hp, ch.seconds, tier, refs.chapter)
                 refs.lastPhase = PaperDuel.Phase.FIGHT
+                rebuildTroops()
                 buildMap(ch.mapIdx)
                 applyMood(tier, ch.mapIdx)
                 showCard(refs.chapter, false)
@@ -808,6 +846,8 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 refs.hand?.setVisible(true)
                 refs.lastPhase = PaperDuel.Phase.FIGHT
                 PaperSfx.play("swing", 0.6f, 0.8f)
+                // 第一次实战：五步手把手，做完全部落盘，之后不再打扰
+                if (refs.prefs?.getBoolean("coach_done", false) != true) refs.coach?.start()
             }
 
             /** 结算之后：赢了进下一章，输了重打本章，第六章赢了出通关牌 */
@@ -1048,6 +1088,18 @@ fun PaperStage(modifier: Modifier = Modifier) {
                             refs.screen == Screen.RECRUIT -> backToSelect()
                     }
                 },
+                onJump = {
+                    when {
+                        refs.showcase -> exitShowcase()
+                        refs.screen == Screen.TUTORIAL -> nextTutorial()
+                        refs.screen == Screen.CHAPTER -> beginFight()
+                        refs.screen == Screen.PAUSE -> resumeFight()
+                        refs.screen == Screen.FIGHT && duel.phase == PaperDuel.Phase.FIGHT -> {
+                            refs.hand?.play(2)
+                            duel.jump()
+                        }
+                    }
+                },
                 onPrev = {
                     when (refs.screen) {
                         Screen.CODEX -> refs.codex?.turn(-1)
@@ -1100,7 +1152,9 @@ fun PaperStage(modifier: Modifier = Modifier) {
                         android.util.Log.i(
                             "PaperStage",
                             "dbg screen=" + refs.screen + " show=" + refs.showcase + " ty=" + ty +
-                                " stage=" + refs.previewStage + " top=" + (refs.view?.top == true),
+                                " stage=" + refs.previewStage + " top=" + (refs.view?.top == true) +
+                                " lane=" + java.lang.String.format("%.3f", duel.laneX) +
+                                " roof=" + duel.onRoof + " coach=" + (refs.coach?.step ?: -9),
                         )
                     }
                     val now = System.nanoTime()
@@ -1196,14 +1250,14 @@ fun PaperStage(modifier: Modifier = Modifier) {
                     if (refs.screen == Screen.SELECT) {
                         // 没有手柄（模拟器 / 纯手势设备）时，选将界面停 3 秒自动进第一章
                         refs.selectElapsed += dt
-                        if (PaperInput.idleFor(6000L) && refs.selectElapsed > 3f) {
+                        if ((PaperInput.idleFor(6000L) || FORCE_DEMO) && refs.selectElapsed > 3f) {
                             refs.startFight?.invoke()
                         }
                     }
                     if (refs.screen == Screen.CHAPTER) {
                         // 章卡停留：手柄按 A/Y 立刻开打；没有手柄就 3.4 秒自动收牌
                         refs.chapterTimer += dt
-                        if (PaperInput.idleFor(6000L) && refs.chapterTimer > 3.4f) {
+                        if ((PaperInput.idleFor(6000L) || FORCE_DEMO) && refs.chapterTimer > 3.4f) {
                             refs.beginFight?.invoke()
                         }
                     }
@@ -1216,15 +1270,25 @@ fun PaperStage(modifier: Modifier = Modifier) {
                         }
                     }
                     if (refs.screen == Screen.FIGHT) {
-                        // 没有可用手柄时（模拟器 / 纯手势设备）跑自动演示：替玩家出招，
-                        // 保证画面里能看到伤害数字、连击、破墙与音效，不至于站着挨打。
-                        if (refs.showcase || PaperInput.idleFor(6000L)) {
+                        // 自动演示只在"根本没有可用手柄"时跑（模拟器 / 纯手势）。
+                        // 真机上玩家发呆 6 秒不再抢操作——这是 1.0.9 修掉的手感问题。
+                        // FORCE_DEMO 仅供取证构建临时打开。
+                        if (refs.showcase || !PaperInput.active || FORCE_DEMO) {
                             refs.demoTimer += dt
                             if (refs.demoTimer > 0.62f) {
                                 refs.demoTimer = 0f
                                 refs.demoHits++
-                                // 格挡 / 闪避 / 进攻三选一，别互相打断：先看招，再出招
+                                // 格挡 / 闪避 / 走位 / 登楼 / 进攻轮着来，画面里能看到全部动作
                                 when {
+                                    refs.demoHits % 11 == 4 -> { refs.hand?.play(2); duel.jump() }
+                                    refs.demoHits % 9 == 2 -> {
+                                        refs.demoLane = when (refs.demoHits % 27) {
+                                            2 -> 1f
+                                            11 -> -1f
+                                            20 -> 1f
+                                            else -> 0f
+                                        }
+                                    }
                                     refs.demoHits % 7 == 3 -> { refs.hand?.play(2); duel.dodge() }
                                     refs.demoHits % 3 == 1 -> { refs.hand?.play(1); duel.guard() }
                                     refs.demoHits % 6 == 0 -> { refs.hand?.play(3); duel.special() }
@@ -1232,22 +1296,35 @@ fun PaperStage(modifier: Modifier = Modifier) {
                                 }
                             }
                         }
+                        // 摇杆左右 = 走位：推住就横着挪，松手停在原地（真手柄走模拟量）
+                        if (duel.phase == PaperDuel.Phase.FIGHT) {
+                            val stickX = PaperInput.stick().first
+                            duel.strafe(if (kotlin.math.abs(stickX) > 0.18f) stickX else refs.demoLane * 0.9f, dt)
+                        }
                         // 原版手感：按住攻击键就连续出招，节奏由兵器 period 控制
                         if (PaperInput.active && PaperInput.attackHeld && duel.phase == PaperDuel.Phase.FIGHT) {
                             duel.attack()
                         }
                         duel.tick(dt)
+                        // 手把手教学：只有真做出动作才翻下一张
+                        if (!refs.showcase) {
+                            if (refs.coach?.update(duel, dt) == true) PaperSfx.play("chime", 0.7f, 1.1f)
+                            if (refs.coach?.finished == true) {
+                                refs.prefs?.edit()?.putBoolean("coach_done", true)?.apply()
+                            }
+                        }
                         refs.fightClock += dt
                         if (duel.phase != PaperDuel.Phase.FIGHT) {
                             refs.resultTimer += dt
                             if ((refs.showcase && refs.resultTimer > 2.4f) ||
-                                (PaperInput.idleFor(6000L) && refs.resultTimer > 3.6f)
+                                ((PaperInput.idleFor(6000L) || FORCE_DEMO) && refs.resultTimer > 3.6f)
                             ) {
                                 refs.advance?.invoke()
                             }
                         }
                     }
                     drainEvents(duel, refs)
+                    if (refs.screen != Screen.FIGHT) refs.coach?.close()
                     // 兵种弹道：ArmyField 记一条，这边画一枚纸条
                     while (true) {
                         val shot = duel.army.shots.removeFirstOrNull() ?: break
@@ -1443,6 +1520,16 @@ private fun syncScene(duel: PaperDuel, refs: StageRefs, dt: Float) {
     PaperTroops.update(refs.troopsP, dt, duel.playerWallBroken, GROUND_Y)
     PaperTroops.update(refs.troopsE, dt, duel.enemyWallBroken, GROUND_Y)
 
+    // 兵阵伤亡：一对一映射到 ArmyField 的三兵，谁的血空了谁自己倒
+    fun rig(troops: List<PaperTroops.Troop>, soldiers: List<ArmyField.Soldier>) {
+        soldiers.forEachIndexed { i, s ->
+            val t = troops.getOrNull(i) ?: return@forEachIndexed
+            if (!s.alive) PaperTroops.fall(t, GROUND_Y) else t.tint(s.ratio)
+        }
+    }
+    rig(refs.troopsP, duel.army.player)
+    rig(refs.troopsE, duel.army.enemy)
+
     refs.bars?.update(
         playerRatio = duel.playerHp / duel.playerMax,
         enemyRatio = duel.enemyHp / duel.enemyMax,
@@ -1456,10 +1543,11 @@ private fun syncScene(duel: PaperDuel, refs: StageRefs, dt: Float) {
     val shakeP = duel.playerShake
     val shakeE = duel.enemyShake
 
-    // 站桩 → 出招前冲 → 受击后仰，全部靠位置与欧拉角，不改网格
+    // 站桩 → 出招前冲 → 受击后仰，全部靠位置与欧拉角，不改网格；
+    // 1.0.9 加两轴：laneX（摇杆走位）与 lift（腾身/屋脊高度）
     p.place(
-        x = PLAYER_X + lp * 0.028f + shakeP * 0.0035f,
-        y = GROUND_Y,
+        x = PLAYER_X + duel.laneX + lp * 0.028f + shakeP * 0.0035f,
+        y = GROUND_Y + duel.lift,
         z = shakeP * 0.002f,
         faceDeg = PLAYER_FACE,
     )
@@ -1500,6 +1588,9 @@ private const val FORGE_PREVIEW = false
 
 /** 演示/取证开关：1 图鉴，2 教学，3 表演模式，4 俯视；0 = 正常进入 */
 private const val CHROME_PREVIEW = 0
+
+/** 取证构建专用：即便手柄在线也强制跑自动演示（正式包必须为 false） */
+private const val FORCE_DEMO = false
 
 /** 图鉴收集度：见过即解锁，按类别取集合大小 */
 private fun unlockedCount(refs: StageRefs, cat: Int): Int = when (cat) {

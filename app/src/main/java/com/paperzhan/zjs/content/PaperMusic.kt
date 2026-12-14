@@ -32,6 +32,12 @@ object PaperMusic {
 
     private var ctx: Context? = null
     private val players = HashMap<String, MediaPlayer>()
+    /** 播放器坏了就别再救：一次 error 之后 MediaPlayer 会停在 Idle，
+     *  继续 seekTo/start 只会每秒刷几十条 "start called in state 0"，
+     *  在模拟器上直接把主线程刷到卡死（1.0.9 取证时踩到过）。 */
+    private val dead = HashSet<String>()
+    /** 每首最后一次 start 的时刻，用来识别"刚开就播完"的死循环 */
+    private val startedAt = HashMap<String, Long>()
     private var current: String? = null
     private var wanted: String? = null
     private var level = 0f
@@ -81,12 +87,14 @@ object PaperMusic {
                     runCatching {
                         p.setVolume(0f, 0f)
                         p.start()
+                        startedAt[want] = System.currentTimeMillis()
                     }.onFailure { Log.w(TAG, "start $want: ${it.message}") }
                 }
             }
             Log.i(TAG, "route=${current ?: "silence"}")
         }
         val key = current ?: return
+        if (dead.contains(key)) return
         val p = players[key] ?: return
         if (level < 1f) {
             level = (level + dt / FADE).coerceAtMost(1f)
@@ -98,10 +106,11 @@ object PaperMusic {
         watch += dt
         if (watch >= 0.5f) {
             watch = 0f
-            if (!p.isPlaying && level >= 1f) {
+            if (!p.isPlaying && level >= 1f && !dead.contains(key)) {
                 runCatching {
                     p.seekTo(0)
                     p.start()
+                    startedAt[key] = System.currentTimeMillis()
                 }.onFailure { Log.w(TAG, "revive $key: ${it.message}") }
             }
         }
@@ -157,12 +166,24 @@ object PaperMusic {
             // 本机实测：setLooping(true) 对这两段 32 秒的 mp3 不生效，播完就停。
             // 所以自己接管循环——播完立刻从头再来一遍。
             mp.setOnCompletionListener { p ->
-                if (path == current) {
-                    runCatching {
-                        p.seekTo(0)
-                        p.start()
-                    }.onFailure { Log.w(TAG, "loop $path: ${it.message}") }
+                if (path != current || dead.contains(path) || suspended) return@setOnCompletionListener
+                // 刚 start 就"播完" = 播放器已经不正常，直接判死，别再自己喂自己
+                val since = System.currentTimeMillis() - (startedAt[path] ?: 0L)
+                if (since in 0..300L) {
+                    dead.add(path)
+                    Log.w(TAG, "loop $path: instant completion, mark dead")
+                    return@setOnCompletionListener
                 }
+                runCatching {
+                    p.seekTo(0)
+                    p.start()
+                    startedAt[path] = System.currentTimeMillis()
+                }.onFailure { Log.w(TAG, "loop $path: ${it.message}") }
+            }
+            mp.setOnErrorListener { _, what, extra ->
+                Log.e(TAG, "player error $path what=$what extra=$extra")
+                dead.add(path)
+                true
             }
             mp.prepare()
         } catch (t: Throwable) {

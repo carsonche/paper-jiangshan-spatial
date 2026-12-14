@@ -160,6 +160,23 @@ class PaperDuel(
     var guardGlow = 0f; private set
     var slashFx = 0f; private set
 
+    // ---- 走位 / 跳跃 / 登楼 ----
+    /** 横向偏移（米）：摇杆左右推，-0.075 ~ +0.075，0 = 将位 */
+    var laneX = 0f; private set
+    /** 剩余腾空时间：>0 表示在空中，近战与弹道都打不中 */
+    var jumpLeft = 0f; private set
+    /** 是否站在屋脊上：近战够不到，但自己出手会走形，且远程兵打得更疼 */
+    var onRoof = false; private set
+    val airborne: Boolean get() = jumpLeft > 0f
+
+    /** 渲染层用：抬升高度 = 跳跃弧线 + 登楼平台 */
+    val lift: Float
+        get() = when {
+            onRoof -> ROOF_LIFT
+            jumpLeft > 0f -> kotlin.math.sin((1f - jumpLeft / JUMP_TIME) * Math.PI.toFloat()) * JUMP_LIFT
+            else -> 0f
+        }
+
     val log = ArrayDeque<String>()
 
     // ---- 内部计时 ----
@@ -204,6 +221,7 @@ class PaperDuel(
             guardGlow = (guardGlow - dt * 2.2f).coerceAtLeast(0f)
         }
         dodgeTimer = (dodgeTimer - dt).coerceAtLeast(0f)
+        jumpLeft = (jumpLeft - dt).coerceAtLeast(0f)
         dodgeCd = (dodgeCd - dt).coerceAtLeast(0f)
         attackCd = (attackCd - dt).coerceAtLeast(0f)
         specialCd = (specialCd - dt).coerceAtLeast(0f)
@@ -232,12 +250,16 @@ class PaperDuel(
         refreshGoal()
 
         army.tick(dt, { d -> applyDamageToEnemy(d, false) }, { d ->
-            playerHp = max(0f, playerHp - d)
-            playerFlash = 1f
-            if (playerHp <= 0f && phase == Phase.FIGHT) {
-                phase = Phase.LOSE
-                emit(Kind.LOSE)
-                say("纸将破 · 本阵失利")
+            // 腾空整段无敌；站在屋脊上只有远程兵够得到，而且打得更疼（居高无遮拦）
+            if (!airborne) {
+                val reachBonus = if (onRoof) 1.15f else 1f
+                playerHp = max(0f, playerHp - d * reachBonus)
+                playerFlash = 1f
+                if (playerHp <= 0f && phase == Phase.FIGHT) {
+                    phase = Phase.LOSE
+                    emit(Kind.LOSE)
+                    say("纸将破 · 本阵失利")
+                }
             }
         })
 
@@ -256,6 +278,16 @@ class PaperDuel(
     // ------------------------------------------------------------------
     fun attack() {
         if (phase != Phase.FIGHT || attackCd > 0f || guardActive || dodgeTimer > 0f) return
+        if (airborne) return      // 空中不出手：跳跃是"让刀"，不是"二段"
+        // 站在屋脊上挥刀，居高失手 25%：给登楼留收益，也留代价
+        if (onRoof && rng.nextFloat() < 0.25f) {
+            attackCd = playerPeriod
+            playerLunge = 1f
+            slashFx = 1f
+            emit(Kind.SPECIAL)
+            say("居高失手 · 刀风走形")
+            return
+        }
         attackCd = playerPeriod
         playerLunge = 1f
         slashFx = 1f
@@ -292,6 +324,35 @@ class PaperDuel(
         guardActive = false
         dodgeTimer = DODGE_DURATION
         dodgeCd = DODGE_COOLDOWN
+    }
+
+    // ------------------------------------------------------------------
+    // 走位 / 跳跃 / 登楼：6.1.9 没有 Collider 与场景 Raycast，
+    // 这里用"逻辑层高度 + 横向偏移"表达走位与上房，不再假装有物理。
+    // ------------------------------------------------------------------
+
+    /** 摇杆左右推：x ∈ [-1,1]，0.15 m/s 横行，走到城垛位（|laneX| ≥ ROOF_LANE）就能登楼 */
+    fun strafe(x: Float, dt: Float) {
+        if (phase != Phase.FIGHT || airborne || kotlin.math.abs(x) < 0.18f) return
+        laneX = (laneX + x * STRAFE_SPEED * dt).coerceIn(-LANE_MAX, LANE_MAX)
+    }
+
+    /** 跳：空着跳 = 一段腾身（闪过一刀）；在城垛位跳 = 登楼，落到屋脊上 */
+    fun jump() {
+        if (phase != Phase.FIGHT || airborne) return
+        if (onRoof) {
+            onRoof = false
+            jumpLeft = JUMP_TIME * 0.8f
+            say("跃下屋脊")
+            return
+        }
+        jumpLeft = JUMP_TIME
+        if (kotlin.math.abs(laneX) >= ROOF_LANE) {
+            onRoof = true
+            say("登上屋脊 · 近战够不到")
+        } else {
+            say("腾身 · 让过一刀")
+        }
     }
 
     /** 当前武将绑定的绝技（原版 20 绝技的一对一映射） */
@@ -396,6 +457,7 @@ class PaperDuel(
         phase = Phase.FIGHT
         combo = 0
         attackCd = 0f; specialCd = 0f; dodgeCd = 0f; dodgeTimer = 0f
+        laneX = 0f; jumpLeft = 0f; onRoof = false
         enemyCd = brain.interval; enemyWindup = 0f
         guardActive = false; guardTime = 0f; guardUntil = 0f; parry = 0f
         comboLastHit = -99f; elapsed = 0f
@@ -430,6 +492,13 @@ class PaperDuel(
     private fun resolveEnemyStrike() {
         enemyLunge = 1f
         hitWall(forEnemy = false)
+
+        if (airborne || onRoof) {
+            emit(Kind.DODGE)
+            say(if (onRoof) "屋脊之上 · 刀锋落空" else "腾身避刀 · 空刀")
+            enemyCd = brain.interval + 0.2f
+            return
+        }
 
         if (dodgeTimer > 0f) {
             emit(Kind.DODGE)
@@ -575,6 +644,15 @@ class PaperDuel(
         const val SPECIAL_COOLDOWN = 8f
         const val WALL_HP = 32f
         const val WALL_HIT = 18f
+
+        /** 走位：0.15 m/s …… 0.075 米就是城垛位，走满约 1 秒 */
+        const val STRAFE_SPEED = 0.15f
+        const val LANE_MAX = 0.075f
+        /** 超过这个横向偏移起跳，判定为"踩到城垛"，落点变屋脊 */
+        const val ROOF_LANE = 0.062f
+        const val JUMP_TIME = 0.50f
+        const val JUMP_LIFT = 0.028f
+        const val ROOF_LIFT = 0.042f
 
         /**
          * 二十将，索引 == 原版 id（story.json / recruit-duels.json 的 enemy 字段直接当索引）。

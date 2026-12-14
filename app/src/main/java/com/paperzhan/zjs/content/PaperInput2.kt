@@ -71,6 +71,7 @@ object PaperInput {
         onPrev: () -> Unit = {},
         onNext: () -> Unit = {},
         onMute: () -> Unit = {},
+        onJump: () -> Unit = {},
     ) {
         if (provider != null) return
         val main = Handler(Looper.getMainLooper())
@@ -92,8 +93,9 @@ object PaperInput {
         // 双手摇杆按下 = 静音开关（双手握把让给捏合缩放，不能一个手势两用）
         var muteLatched = false
 
-        fun handle(a: ControllerAction?) {
+        fun handle(a: ControllerAction?, isLeft: Boolean) {
             if (a == null) return
+            val side = if (isLeft) "L" else "R"
             val fire = ArrayList<() -> Unit>(4)
             val names = ArrayList<String>(4)
 
@@ -108,19 +110,29 @@ object PaperInput {
                 stickLatched = false
             }
 
-            if (edge("A", a.aButtonPressed) || edge("TR", a.triggerPressed)) {
+            if (edge(side + "A", a.aButtonPressed) || edge(side + "TR", a.triggerPressed)) {
                 fire.add(onAttack); names.add("ATTACK")
             }
-            if (edge("GRIP", a.gripPressed)) {
+            if (edge(side + "GRIP", a.gripPressed)) {
                 fire.add(onGuard); names.add("GUARD")
             }
-            if (edge("B", a.bButtonPressed) || edge("STICK", a.thumbstickPressed)) {
+            if (edge(side + "B", a.bButtonPressed)) {
                 fire.add(onDodge); names.add("DODGE")
             }
-            if (edge("X", a.xButtonPressed)) {
-                fire.add(onSpecial); names.add("SPECIAL")
+            // 左右分工：右手 X = 绝技，左手 X / 左摇杆按下 = 跳（登楼靠它）
+            if (isLeft) {
+                if (edge("LX", a.xButtonPressed) || edge("LSTICK", a.thumbstickPressed)) {
+                    fire.add(onJump); names.add("JUMP")
+                }
+            } else {
+                if (edge("RX", a.xButtonPressed)) {
+                    fire.add(onSpecial); names.add("SPECIAL")
+                }
+                if (edge("RSTICK", a.thumbstickPressed)) {
+                    fire.add(onDodge); names.add("DODGE")
+                }
             }
-            if (edge("Y", a.yButtonPressed)) {
+            if (edge(side + "Y", a.yButtonPressed)) {
                 fire.add(onRestart); names.add("RESTART")
             }
             lastInputAt = SystemClock.uptimeMillis()
@@ -144,8 +156,8 @@ object PaperInput {
                 } else if (!bothStick) {
                     muteLatched = false
                 }
-                handle(data.right)
-                handle(data.left)
+                handle(data.right, false)
+                handle(data.left, true)
             }
         }
         listener = l
