@@ -172,6 +172,11 @@ private class StageRefs {
     var tutNextPlate: ModelEntity? = null
     var tutClosePlate: ModelEntity? = null
 
+    /** 面板开关：熟悉手柄之后可以把提示牌 / 手牌 / 右侧 dock 一并收起，只留一颗小钮 */
+    var panelHidePlate: ModelEntity? = null
+    var panelShowPlate: ModelEntity? = null
+    var uiHidden: Boolean = false
+
     /** 表演模式：藏起手牌与提示牌，自动演武，适合录宣传片 */
     var showcase: Boolean = false
 
@@ -264,13 +269,18 @@ fun PaperStage(modifier: Modifier = Modifier) {
             refs.city = city
             if (HIDE_CITY_FOR_PROBE) city?.destroy()
 
-            // 我方朱红、敌方墨青；强调色用金与炭
+            // 原版逐件纸模：568KB json 只在 IO 线程解析一次，之后按武将键建网格
+            withContext(Dispatchers.IO) { PaperHeroModels.load(ctx) }
+
+            // 我方朱红、敌方墨青：这两套颜色只在纸模缺失时兜底用（方块纸将）
             val player = PaperGeneral.create(
+                key = heroModelKey(duel.heroIndex),
                 robe = Color4(0.70f, 0.22f, 0.17f, 1f),
                 accent = Color4(0.85f, 0.64f, 0.25f, 1f),
                 dark = Color4(0.20f, 0.15f, 0.11f, 1f),
             )
             val enemy = PaperGeneral.create(
+                key = heroModelKey(duel.enemyHeroIndex),
                 robe = Color4(0.29f, 0.33f, 0.31f, 1f),
                 accent = Color4(0.76f, 0.72f, 0.62f, 1f),
                 dark = Color4(0.13f, 0.12f, 0.11f, 1f),
@@ -279,6 +289,18 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 g.root.components[TransformComponent::class.java]?.scaleBy(GENERAL_SCALE)
                 world.addChild(g.root)
             }
+            // 背旗区分敌我：我方朱红描金，敌方墨青描灰。
+            // 两具纸将长得是同一套纸模，只靠袍色分不清谁是自己——一面旗一眼就够。
+            PaperForge.attachPennant(
+                player,
+                Color4(0.74f, 0.18f, 0.14f, 1f),
+                Color4(0.86f, 0.66f, 0.26f, 1f),
+            )
+            PaperForge.attachPennant(
+                enemy,
+                Color4(0.24f, 0.28f, 0.27f, 1f),
+                Color4(0.72f, 0.70f, 0.62f, 1f),
+            )
             refs.player = player
             refs.enemy = enemy
 
@@ -411,6 +433,9 @@ fun PaperStage(modifier: Modifier = Modifier) {
             // 教学页底部：继续 / 关闭（实体纸钮，射线可点；键盘与扳机也照旧能翻）
             refs.tutNextPlate = plate("asset://ui/btn_next.png", 0.200f, 180f / 560f, 0.180f, TUT_BTN_Y)
             refs.tutClosePlate = plate("asset://ui/btn_close.png", 0.200f, 180f / 560f, -0.180f, TUT_BTN_Y)
+            // 面板开合：收起 / 显示（两颗常驻小钮，收起后仍有一颗能点回来）
+            refs.panelHidePlate = plate("asset://ui/plate_panel_hide.png", 0.150f, 180f / 560f, 0.315f, -0.215f)
+            refs.panelShowPlate = plate("asset://ui/plate_panel_show.png", 0.150f, 180f / 560f, 0.315f, -0.215f)
 
             // 舆图摆件：照 maps.json 的坐标用纸盒摆楼阁/茶楼/纸墙/门楼/塔
             refs.mapProps = PaperMapProps(
@@ -985,6 +1010,14 @@ fun startChapter(index: Int) {
                         cyclePlace()
                         return true
                     }
+                    id == "panel" -> {
+                        // 熟手收起整个 HUD：提示牌、手牌、右侧 dock 全退场，只剩一颗「显示面板」
+                        refs.uiHidden = !refs.uiHidden
+                        if (!refs.uiHidden && refs.screen == Screen.FIGHT) refs.hand?.setVisible(true)
+                        PaperSfx.play("fold", 0.7f, 1.06f)
+                        android.util.Log.i("PaperStage", "panel hidden=" + refs.uiHidden)
+                        return true
+                    }
                     id == "showcase" -> {
                         if (refs.screen != Screen.PAUSE) return false
                         openShowcase()
@@ -1241,13 +1274,18 @@ fun startChapter(index: Int) {
                             Vector3(x, if (on) y else y - 3f, z)
                         )
                     }
-                    val onSelect = refs.screen == Screen.SELECT && !refs.showcase
+                    val onSelect = refs.screen == Screen.SELECT && !refs.showcase && !refs.uiHidden
                     lay(refs.codexEntry, onSelect, -0.270f, 0.340f)
                     lay(refs.tutEntry, onSelect, 0.270f, 0.340f)
                     val onPlay = (refs.screen == Screen.FIGHT || refs.screen == Screen.SELECT ||
-                        refs.screen == Screen.PAUSE) && !refs.showcase
+                        refs.screen == Screen.PAUSE) && !refs.showcase && !refs.uiHidden
                     lay(refs.viewPlate, onPlay, 0.315f, -0.280f)
                     lay(refs.placePlate, onPlay, 0.315f, -0.345f)
+                    // 面板开关：收起后整个 HUD 退场，只留一颗「显示面板」钮
+                    val dockable = (refs.screen == Screen.FIGHT || refs.screen == Screen.SELECT ||
+                        refs.screen == Screen.PAUSE) && !refs.showcase
+                    lay(refs.panelHidePlate, dockable && !refs.uiHidden, 0.315f, -0.215f)
+                    lay(refs.panelShowPlate, dockable && refs.uiHidden, 0.315f, -0.215f)
                     lay(refs.showcasePlate, refs.screen == Screen.PAUSE, 0f, -0.250f)
                     lay(refs.recordPlate, refs.screen == Screen.RECRUIT, 0f, -0.300f)
                     // 教学页：继续 / 关闭两颗纸钮跟着纸牌一起出现
@@ -1255,9 +1293,12 @@ fun startChapter(index: Int) {
                     lay(refs.tutNextPlate, onTut, 0.180f, TUT_BTN_Y)
                     lay(refs.tutClosePlate, onTut, -0.180f, TUT_BTN_Y)
                     // 表演模式 / 图鉴 / 教学：收起标题与提示牌，别和纸牌打架
-                    val plain = !refs.showcase && refs.screen != Screen.CODEX && refs.screen != Screen.TUTORIAL
+                    val plain = !refs.showcase && !refs.uiHidden &&
+                        refs.screen != Screen.CODEX && refs.screen != Screen.TUTORIAL
                     lay(refs.title, plain, 0f, TITLE_Y, PLATE_Z)
                     lay(refs.hint, plain, 0f, HINT_Y, 0.26f)
+                    // 收起面板时手牌一起收：这几张牌是"看按键用"的，熟了就不该挡视线
+                    if (refs.uiHidden && refs.screen == Screen.FIGHT) refs.hand?.setVisible(false)
                     if (refs.showcase) {
                         refs.hand?.setVisible(false)
                         refs.cards?.hideAll()
@@ -1298,10 +1339,10 @@ fun startChapter(index: Int) {
                         }
                     }
                     if (refs.screen == Screen.TUTORIAL) {
-                        // 没人按键就 7 秒翻一页（原来 9 秒）：评审只需等着也能看完三页进选将。
+                        // 没人按键就 4 秒翻一页（7 秒太慢，评审等三页要 21 秒）。
                         // 页脚也写了「扣扳机继续」，三个入口并存——翻页按钮 / 任意键 / 计时。
                         refs.chapterTimer += dt
-                        if (refs.chapterTimer > 7f) {
+                        if (refs.chapterTimer > 4f) {
                             refs.chapterTimer = 0f
                             nextTutorial()
                         }
@@ -1401,6 +1442,9 @@ fun startChapter(index: Int) {
                             )
                             targets.add(
                                 PaperRay.Target("place", Vector3(0.315f, -0.345f, 0.235f), 0.100f, 0.0467f)
+                            )
+                            targets.add(
+                                PaperRay.Target("panel", Vector3(0.315f, -0.215f, 0.235f), 0.075f, 0.030f)
                             )
                         }
                         if (refs.screen == Screen.PAUSE) {
@@ -1524,9 +1568,14 @@ private fun syncScene(duel: PaperDuel, refs: StageRefs, dt: Float) {
     val p = refs.player ?: return
     val e = refs.enemy ?: return
 
+    // 选中的武将换了就换纸模：原版十五位每位一套逐件纸模，选谁就长谁的样子
+    p.showHero(heroModelKey(duel.heroIndex))
+    e.showHero(heroModelKey(duel.enemyHeroIndex))
+
     if (refs.screen == Screen.FORGE) {
         // 捷制预览：纸将摆到中间，敌方先收起来
-        e.root.components[ModelComponent::class.java]?.isVisible = false
+        e.setVisible(false)
+        p.setVisible(true)
         p.place(-0.235f, GROUND_Y + 0.115f, 0.200f, 0f)
         p.poseAttack(0f, 1f)
         p.poseHit(0f, 1f)
@@ -1534,7 +1583,24 @@ private fun syncScene(duel: PaperDuel, refs: StageRefs, dt: Float) {
         p.setSlashVisible(false)
         return
     }
-    e.root.components[ModelComponent::class.java]?.isVisible = true
+    // 选将 / 章卡 / 教学 / 图鉴 / 会武：台前只留被玩家操控的那一具
+    // （以前这两具一直并排站着，玩家会误以为旁边那具关羽是"卡住的"）
+    val soloScreen = refs.screen == Screen.SELECT || refs.screen == Screen.CHAPTER ||
+        refs.screen == Screen.TUTORIAL || refs.screen == Screen.CODEX ||
+        refs.screen == Screen.ROSTER || refs.screen == Screen.ARMS || refs.screen == Screen.RECRUIT
+    e.setVisible(!soloScreen)
+    p.setVisible(true)
+    if (soloScreen) {
+        val t = (android.os.SystemClock.uptimeMillis() % 200000L) / 1000f
+        // 站在纸城左前、正面朝观众：呼吸起伏 + 缓慢侧倾，一眼看出这是"活的、自己在操控的"那一个
+        p.place(-0.175f, GROUND_Y, 0.030f, 22f)
+        p.poseAttack(0f, 1f)
+        p.poseHit(0f, 1f)
+        p.idle(t)
+        p.setGuardVisible(false)
+        p.setSlashVisible(false)
+        return
+    }
 
     if (refs.lastRound != duel.round) {
         refs.lastRound = duel.round
@@ -1607,6 +1673,8 @@ private fun syncScene(duel: PaperDuel, refs: StageRefs, dt: Float) {
     e.poseAttack(le, -1f)
     p.poseHit(shakeP, 1f)
     e.poseHit(shakeE, -1f)
+    // 站桩呼吸：纸模是整块网格，靠这 1.5mm 的起伏说明"人还在动"
+    p.idle((android.os.SystemClock.uptimeMillis() % 200000L) / 1000f)
 
     p.setGuardVisible(duel.guardGlow > 0.06f)
     p.setSlashVisible(duel.slashFx > 0.35f)
@@ -1622,6 +1690,14 @@ private fun syncScene(duel: PaperDuel, refs: StageRefs, dt: Float) {
 
 private const val PLAYER_FACE = 90f
 private const val ENEMY_FACE = -90f
+
+/**
+ * 原版 generals.json 的键是 hero5…hero19，对应 data/generals.json 里的十五位武将（马超…戚继光）。
+ * PICO 侧 HEROES 也是同一份顺序，所以第 i 位武将的模型键就是 hero(5 + i)。
+ */
+private const val HERO_MODEL_BASE = 5
+
+private fun heroModelKey(index: Int): String = "hero" + (HERO_MODEL_BASE + index.coerceAtLeast(0))
 
 /** 选将页顶部的「自创武将」入口牌 */
 private const val FORGE_ENTRY_W = 0.220f

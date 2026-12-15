@@ -55,6 +55,9 @@ class PaperDuel(
     var heroIndex: Int = hero.coerceIn(0, HEROES.lastIndex); private set
     var tierIndex: Int = tier.coerceIn(0, TIERS.lastIndex); private set
 
+    /** 敌方将领在 HEROES 里的索引：渲染层用它挑对应的纸模 */
+    val enemyHeroIndex: Int get() = HEROES.indexOf(enemyHero).coerceAtLeast(0)
+
     private var playerHero = HEROES[heroIndex]
     private var enemyHero = HEROES[(heroIndex + 2 + rng.nextInt(HEROES.size - 1)) % HEROES.size]
     private var brain = if (rules.tieredEnemy) TIERS[tierIndex] else TIER_SINGLE

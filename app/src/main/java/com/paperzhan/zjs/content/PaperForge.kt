@@ -237,8 +237,8 @@ class PaperForge(
             }
             val stick = ModelEntity(mesh = poleMesh, material = poleMat)
             stick.components[TransformComponent::class.java]?.setPosition(Vector3(0.004f, 0.070f, -0.013f))
-            general.root.addChild(stick)
-            general.root.addChild(flag)
+            general.adopt(stick)
+            general.adopt(flag)
             listOf(flag, stick)
         } catch (t: Throwable) {
             android.util.Log.w("PaperForge", "pennant failed: ${t.message}")
