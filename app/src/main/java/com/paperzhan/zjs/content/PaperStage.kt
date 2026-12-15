@@ -1357,10 +1357,10 @@ fun startChapter(index: Int) {
                         }
                     }
                     if (refs.screen == Screen.TUTORIAL) {
-                        // 没人按键就 4 秒翻一页（7 秒太慢，评审等三页要 21 秒）。
+                        // 没人按键就 4.5 秒翻一页（五页约 22 秒自动进选将）。
                         // 页脚也写了「扣扳机继续」，三个入口并存——翻页按钮 / 任意键 / 计时。
                         refs.chapterTimer += dt
-                        if (refs.chapterTimer > 4f) {
+                        if (refs.chapterTimer > 4.5f) {
                             refs.chapterTimer = 0f
                             nextTutorial()
                         }

@@ -24,7 +24,7 @@ class PaperTutorial(
     var isOpen: Boolean = false
         private set
 
-    private var pages: Int = 3
+    private var pages: Int = 5
 
     fun open(start: Int = 0) {
         close()
