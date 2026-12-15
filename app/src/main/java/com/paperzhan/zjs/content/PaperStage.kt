@@ -51,6 +51,9 @@ private const val GENERAL_SCALE = 1.6f
 private const val PLAYER_X = -0.245f
 private const val ENEMY_X = 0.245f
 
+/** 纸将站位的纵深：要站在标题纸牌（z=0.06）前面、手牌（z=0.235）后面，才不会被自己的牌子切掉半身 */
+private const val GENERAL_Z = 0.155f
+
 /** 纸墙离城中轴的距离：跟着纸城一起放大 */
 private const val WALL_X = 0.115f
 
@@ -1292,9 +1295,10 @@ fun startChapter(index: Int) {
                     val onTut = refs.screen == Screen.TUTORIAL
                     lay(refs.tutNextPlate, onTut, 0.180f, TUT_BTN_Y)
                     lay(refs.tutClosePlate, onTut, -0.180f, TUT_BTN_Y)
-                    // 表演模式 / 图鉴 / 教学：收起标题与提示牌，别和纸牌打架
+                    // 表演模式 / 图鉴 / 教学 / 战斗：收起标题与提示牌，别和纸牌、纸将打架
                     val plain = !refs.showcase && !refs.uiHidden &&
-                        refs.screen != Screen.CODEX && refs.screen != Screen.TUTORIAL
+                        refs.screen != Screen.CODEX && refs.screen != Screen.TUTORIAL &&
+                        refs.screen != Screen.FIGHT
                     lay(refs.title, plain, 0f, TITLE_Y, PLATE_Z)
                     lay(refs.hint, plain, 0f, HINT_Y, 0.26f)
                     // 收起面板时手牌一起收：这几张牌是"看按键用"的，熟了就不该挡视线
@@ -1593,7 +1597,7 @@ private fun syncScene(duel: PaperDuel, refs: StageRefs, dt: Float) {
     if (soloScreen) {
         val t = (android.os.SystemClock.uptimeMillis() % 200000L) / 1000f
         // 站在纸城左前、正面朝观众：呼吸起伏 + 缓慢侧倾，一眼看出这是"活的、自己在操控的"那一个
-        p.place(-0.175f, GROUND_Y, 0.030f, 22f)
+        p.place(-0.175f, GROUND_Y, GENERAL_Z, 22f)
         p.poseAttack(0f, 1f)
         p.poseHit(0f, 1f)
         p.idle(t)
@@ -1659,13 +1663,13 @@ private fun syncScene(duel: PaperDuel, refs: StageRefs, dt: Float) {
     p.place(
         x = PLAYER_X + duel.laneX + lp * 0.028f + shakeP * 0.0035f,
         y = GROUND_Y + duel.lift,
-        z = shakeP * 0.002f,
+        z = GENERAL_Z + shakeP * 0.002f,
         faceDeg = PLAYER_FACE,
     )
     e.place(
         x = ENEMY_X - le * 0.028f - shakeE * 0.0035f,
         y = GROUND_Y,
-        z = -shakeE * 0.002f,
+        z = GENERAL_Z - shakeE * 0.002f,
         faceDeg = ENEMY_FACE,
     )
 
@@ -1688,8 +1692,8 @@ private fun syncScene(duel: PaperDuel, refs: StageRefs, dt: Float) {
     }
 }
 
-private const val PLAYER_FACE = 90f
-private const val ENEMY_FACE = -90f
+private const val PLAYER_FACE = 62f
+private const val ENEMY_FACE = -118f
 
 /**
  * 原版 generals.json 的键是 hero5…hero19，对应 data/generals.json 里的十五位武将（马超…戚继光）。

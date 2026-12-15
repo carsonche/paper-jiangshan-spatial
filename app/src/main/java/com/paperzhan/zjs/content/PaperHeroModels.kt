@@ -72,8 +72,8 @@ object PaperHeroModels {
         val positions = ArrayList<Vector3>()
         val indices = ArrayList<Int>()
         val normals = ArrayList<Vector3>()
-        // hex -> 该颜色的顶点/法线/索引
-        val byColor = LinkedHashMap<String, Triple<ArrayList<Vector3>, ArrayList<Vector3>, ArrayList<Int>>>()
+        // hex -> 该颜色的顶点/法线/索引 + 自带包围盒（min xyz, max xyz），包围盒要按色各算一份
+        val byColor = LinkedHashMap<String, Bucket>()
 
         fun offsetOf(name: String?): FloatArray {
             if (name == null) return floatArrayOf(0f, 0f, 0f)
@@ -109,7 +109,7 @@ object PaperHeroModels {
             val v = n.optJSONArray("v") ?: continue
             val f = n.optJSONArray("f") ?: continue
             val hex = n.optString("c", "#cccccc")
-            val bucket = byColor.getOrPut(hex) { Triple(ArrayList(), ArrayList(), ArrayList()) }
+            val bucket = byColor.getOrPut(hex) { Bucket() }
 
             for (fi in 0 until f.length()) {
                 val face = f.optJSONArray(fi) ?: continue
@@ -120,10 +120,11 @@ object PaperHeroModels {
                 val p2 = vertex(v, tri[2], base) ?: continue
                 // 平法线（纸片是折出来的，平直面比平滑更还原）
                 val nrm = normal(p0, p1, p2)
-                val start = bucket.first.size
+                val start = bucket.pos.size
                 for (p in arrayOf(p0, p1, p2)) {
-                    bucket.first.add(p)
-                    bucket.second.add(nrm)
+                    bucket.pos.add(p)
+                    bucket.nor.add(nrm)
+                    bucket.grow(p)
                     if (p.x < minX) minX = p.x
                     if (p.x > maxX) maxX = p.x
                     if (p.y < minY) minY = p.y
@@ -131,7 +132,7 @@ object PaperHeroModels {
                     if (p.z < minZ) minZ = p.z
                     if (p.z > maxZ) maxZ = p.z
                 }
-                val bi = bucket.third
+                val bi = bucket.idx
                 bi.add(start); bi.add(start + 1); bi.add(start + 2)
                 indices.add(start); positions.add(p0)
             }
@@ -145,15 +146,22 @@ object PaperHeroModels {
 
         val built = ArrayList<Piece>()
         for ((hex, bucket) in byColor) {
-            val (pos, nor, idx) = bucket
+            val pos = bucket.pos
+            val nor = bucket.nor
+            val idx = bucket.idx
             val scaled = ArrayList<Vector3>(pos.size)
-            val normed = ArrayList<Vector3>(nor.size)
             for (p in pos) scaled.add(Vector3((p.x - cx) * scale, (p.y - minY) * scale, (p.z - cz) * scale))
-            for (q in nor) normed.add(q)
-            val model = MeshModel(scaled, idx, normed)
+            val model = MeshModel(scaled, idx, nor)
+            // BoundingBox 的第二个参数是 halfExtent（半尺寸），不是 max——传错会让引擎按错误包围盒剔除
+            val lo = Vector3((bucket.minX - cx) * scale, (bucket.minY - minY) * scale, (bucket.minZ - cz) * scale)
+            val hi = Vector3((bucket.maxX - cx) * scale, (bucket.maxY - minY) * scale, (bucket.maxZ - cz) * scale)
             val box = BoundingBox(
-                Vector3((minX - cx) * scale, 0f, (minZ - cz) * scale),
-                Vector3((maxX - cx) * scale, targetHeight, (maxZ - cz) * scale),
+                Vector3((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, (lo.z + hi.z) * 0.5f),
+                Vector3(
+                    ((hi.x - lo.x) * 0.5f).coerceAtLeast(0.0005f),
+                    ((hi.y - lo.y) * 0.5f).coerceAtLeast(0.0005f),
+                    ((hi.z - lo.z) * 0.5f).coerceAtLeast(0.0005f),
+                ),
             )
             val mesh = meshes.getOrPut("$key|$hex") {
                 MeshResource.createWithMeshModel(model, box, "paper_${key}_${hex.replace("#", "")}")
@@ -162,8 +170,30 @@ object PaperHeroModels {
         }
         val hero = Hero(key, built, targetHeight)
         cache[key] = hero
-        android.util.Log.i("PaperHeroModels", "built $key pieces=${built.size} tris=${indices.size / 3}")
+        android.util.Log.i("PaperHeroModels", "built $key pieces=${built.size} tris=${indices.size}")
         return hero
+    }
+
+    /** 一个颜色的合并网格，带自己的 min/max，用来算正确的包围盒 */
+    private class Bucket {
+        val pos = ArrayList<Vector3>()
+        val nor = ArrayList<Vector3>()
+        val idx = ArrayList<Int>()
+        var minX = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        var minZ = Float.MAX_VALUE
+        var maxZ = -Float.MAX_VALUE
+
+        fun grow(p: Vector3) {
+            if (p.x < minX) minX = p.x
+            if (p.x > maxX) maxX = p.x
+            if (p.y < minY) minY = p.y
+            if (p.y > maxY) maxY = p.y
+            if (p.z < minZ) minZ = p.z
+            if (p.z > maxZ) maxZ = p.z
+        }
     }
 
     private fun findNode(nodes: org.json.JSONArray, name: String): JSONObject? {

@@ -5,6 +5,7 @@ import com.pico.spatial.core.ecs.ModelEntity
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.resource.BlendingMode
 import com.pico.spatial.core.ecs.resource.MeshResource
+import com.pico.spatial.core.ecs.resource.MaterialCullingMode
 import com.pico.spatial.core.ecs.resource.PhysicallyBasedMaterial
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.EulerAngles
@@ -34,6 +35,8 @@ class PaperGeneral private constructor(
     private val heroGroups = HashMap<String, List<ModelEntity>>()
     private val extras = ArrayList<ModelEntity>()
     private var heroKey: String? = null
+    /** true = 正在用真实纸模，12 个兜底方块必须一直藏着 */
+    private var usingModel = false
 
     private var face = 0f
     private var attackRoll = 0f
@@ -50,10 +53,12 @@ class PaperGeneral private constructor(
         heroKey = key
         val hero = if (PaperHeroModels.has(key)) PaperHeroModels.hero(key, TARGET_HEIGHT) else null
         if (hero == null) {
+            usingModel = false
             heroGroups.forEach { (_, list) -> list.forEach { vis(it, false) } }
             boxes.forEach { vis(it, wholeVisible) }
             return
         }
+        usingModel = true
         boxes.forEach { vis(it, false) }
         val group = heroGroups.getOrPut(key) {
             hero.pieces.map { piece ->
@@ -76,7 +81,8 @@ class PaperGeneral private constructor(
     /** 整具显隐（纸模是多实体，必须逐个改，光动 root 的 isVisible 不会带走子节点） */
     fun setVisible(on: Boolean) {
         wholeVisible = on
-        boxes.forEach { vis(it, on) }
+        // 关键：有真实纸模时绝不能把兜底方块再点亮，否则方块会和纸模叠在一起
+        boxes.forEach { vis(it, on && !usingModel) }
         heroGroups.forEach { (k, list) -> list.forEach { vis(it, on && k == heroKey) } }
         extras.forEach { vis(it, on) }
         vis(shield, on && guardOn)
@@ -153,6 +159,9 @@ class PaperGeneral private constructor(
                     setBaseColor(Color4(c.red, c.green, c.blue, 1f))
                     setMetallic(0f)
                     setRoughness(0.92f)   // 纸：全漫反射，几乎没有高光
+                    // 纸片是单层薄片，原版是 DoubleSide。不关剔除的话，背朝镜头的那些纸片会整片消失，
+                    // 纸将看起来就剩几块"不规则的方块"。
+                    setCullingMode(MaterialCullingMode.NONE)
                 }
             }
 
