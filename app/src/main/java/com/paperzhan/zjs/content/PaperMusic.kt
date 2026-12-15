@@ -82,7 +82,9 @@ object PaperMusic {
             }
             current = want
             level = 0f
-            if (want != null) {
+            // 已被判死的曲子连 start 都不要调：MediaPlayer 之后每次 start 都会再抛一次
+            // error(-38)，反复刷 error 一样是在主线程上做无用功。
+            if (want != null && !dead.contains(want)) {
                 ensure(want)?.let { p ->
                     runCatching {
                         p.setVolume(0f, 0f)
@@ -149,6 +151,7 @@ object PaperMusic {
 
     private fun ensure(path: String): MediaPlayer? {
         players[path]?.let { return it }
+        if (dead.contains(path)) return null
         val c = ctx ?: return null
         val mp = MediaPlayer()
         try {

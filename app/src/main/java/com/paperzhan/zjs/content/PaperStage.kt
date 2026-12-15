@@ -80,6 +80,9 @@ private const val STORY_Z = 0.235f
 private const val CHAPTER_W = 0.34f
 private const val FINALE_W = 0.36f
 
+/** 教学页两颗纸钮的高度：压在教学牌下沿以外，不和页脚数字打架 */
+private const val TUT_BTN_Y = -0.300f
+
 /** 飘字的高度：纸将头顶上方一点，不挡血条 */
 private const val FLOAT_Y = -0.0594f + 0.155f
 private const val FLOAT_Z = 0.115f
@@ -165,6 +168,9 @@ private class StageRefs {
     var placePlate: ModelEntity? = null
     var showcasePlate: ModelEntity? = null
     var recordPlate: ModelEntity? = null
+    /** 教学页底部两颗实体纸钮：审核卡在第一页就是这个原因——只有按键提示，没有可点的"继续 / 关闭" */
+    var tutNextPlate: ModelEntity? = null
+    var tutClosePlate: ModelEntity? = null
 
     /** 表演模式：藏起手牌与提示牌，自动演武，适合录宣传片 */
     var showcase: Boolean = false
@@ -402,6 +408,9 @@ fun PaperStage(modifier: Modifier = Modifier) {
             refs.showcasePlate = plate("asset://ui/plate_showcase.png", 0.300f, 170f / 460f, 0f, -0.250f)
             // 会武页底部：连胜 / 最快通关
             refs.recordPlate = plate("asset://ui/plate_record.png", 0.700f, 240f / 820f, 0f, -0.300f)
+            // 教学页底部：继续 / 关闭（实体纸钮，射线可点；键盘与扳机也照旧能翻）
+            refs.tutNextPlate = plate("asset://ui/btn_next.png", 0.200f, 180f / 560f, 0.180f, TUT_BTN_Y)
+            refs.tutClosePlate = plate("asset://ui/btn_close.png", 0.200f, 180f / 560f, -0.180f, TUT_BTN_Y)
 
             // 舆图摆件：照 maps.json 的坐标用纸盒摆楼阁/茶楼/纸墙/门楼/塔
             refs.mapProps = PaperMapProps(
@@ -741,6 +750,16 @@ fun PaperStage(modifier: Modifier = Modifier) {
                 }
             }
 
+            /** 「关闭」钮：不看教学也能直接进选将，落 tut_done 免得下次又被挡住 */
+            fun closeTutorial() {
+                refs.tutorial?.close()
+                refs.screen = Screen.SELECT
+                refs.cards?.showSelect(refs.selected)
+                refs.prefs?.edit()?.putBoolean("tut_done", true)?.apply()
+                refs.tutorial?.let { refs.chapterTimer = 0f }
+                PaperSfx.play("fold", 0.7f, 0.95f)
+            }
+
             /** 视角：平视 <-> 45° 俯瞰；定位：案头 / 眼前 / 近观 */
             fun toggleView() {
                 refs.view?.toggleTop()
@@ -976,6 +995,16 @@ fun startChapter(index: Int) {
                         nextTutorial()
                         return true
                     }
+                    id == "tutNext" -> {
+                        if (refs.screen != Screen.TUTORIAL) return false
+                        nextTutorial()
+                        return true
+                    }
+                    id == "tutClose" -> {
+                        if (refs.screen != Screen.TUTORIAL) return false
+                        closeTutorial()
+                        return true
+                    }
                     id == "codexBack" -> {
                         if (refs.screen != Screen.CODEX) return false
                         closeCodex()
@@ -1146,6 +1175,9 @@ fun startChapter(index: Int) {
                 private var last = 0L
                 private var dbg = 0
                 override fun run() {
+                    // 一帧里任何子系统抛异常，都不能让整个 tick 停掉：
+                    // 停掉的表现就是"画面还挂着、怎么按都没反应"（上一轮审核驳回的那个现象）。
+                    try {
                     dbg++
                     if (dbg % 60 == 0) {
                         val ty = refs.title?.components?.get(TransformComponent::class.java)?.position?.y ?: -99f
@@ -1218,6 +1250,10 @@ fun startChapter(index: Int) {
                     lay(refs.placePlate, onPlay, 0.315f, -0.345f)
                     lay(refs.showcasePlate, refs.screen == Screen.PAUSE, 0f, -0.250f)
                     lay(refs.recordPlate, refs.screen == Screen.RECRUIT, 0f, -0.300f)
+                    // 教学页：继续 / 关闭两颗纸钮跟着纸牌一起出现
+                    val onTut = refs.screen == Screen.TUTORIAL
+                    lay(refs.tutNextPlate, onTut, 0.180f, TUT_BTN_Y)
+                    lay(refs.tutClosePlate, onTut, -0.180f, TUT_BTN_Y)
                     // 表演模式 / 图鉴 / 教学：收起标题与提示牌，别和纸牌打架
                     val plain = !refs.showcase && refs.screen != Screen.CODEX && refs.screen != Screen.TUTORIAL
                     lay(refs.title, plain, 0f, TITLE_Y, PLATE_Z)
@@ -1262,9 +1298,10 @@ fun startChapter(index: Int) {
                         }
                     }
                     if (refs.screen == Screen.TUTORIAL) {
-                        // 没人按键就 9 秒翻一页，模拟器与纯手势设备也能看完
+                        // 没人按键就 7 秒翻一页（原来 9 秒）：评审只需等着也能看完三页进选将。
+                        // 页脚也写了「扣扳机继续」，三个入口并存——翻页按钮 / 任意键 / 计时。
                         refs.chapterTimer += dt
-                        if (refs.chapterTimer > 9f) {
+                        if (refs.chapterTimer > 7f) {
                             refs.chapterTimer = 0f
                             nextTutorial()
                         }
@@ -1373,6 +1410,11 @@ fun startChapter(index: Int) {
                         }
                         if (refs.screen == Screen.CODEX) refs.codex?.targets()?.let { targets.addAll(it) }
                         if (refs.screen == Screen.TUTORIAL) refs.tutorial?.targets()?.let { targets.addAll(it) }
+                        if (refs.screen == Screen.TUTORIAL) {
+                            // 纸钮比看起来更好点：命中框放大到 0.13×0.052
+                            targets.add(PaperRay.Target("tutNext", Vector3(0.180f, TUT_BTN_Y, 0.235f), 0.130f, 0.052f))
+                            targets.add(PaperRay.Target("tutClose", Vector3(-0.180f, TUT_BTN_Y, 0.235f), 0.130f, 0.052f))
+                        }
                         if (refs.screen == Screen.CHAPTER && refs.chapterCard != null) {
                             targets.add(
                                 PaperRay.Target(
@@ -1404,6 +1446,9 @@ fun startChapter(index: Int) {
                         }
                     }
                     syncScene(duel, refs, dt)
+                    } catch (t: Throwable) {
+                        android.util.Log.e("PaperStage", "tick failed: ${t.message}", t)
+                    }
                     main.postDelayed(this, 33)
                 }
             }
