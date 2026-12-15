@@ -58,7 +58,7 @@ version:
       射线命中方向按 OpenXR 约定推的，若指哪打不中需翻符号。build:
   repo_url: https://github.com/carsonche/paper-jiangshan-spatial
   repo_visibility: public
-  commit_sha: "e4fafacad1fb79ff0d4404e594bf0ccdccc0512f"
+  commit_sha: "0a2be526039e9053c4fe8e3239e0d438afe4e66b"
   tech_stack: android_spatial
   ai_tool: Doubao Agent
   ai_model: doubao-seed
