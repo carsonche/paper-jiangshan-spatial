@@ -55,7 +55,8 @@ version:
       教学三页重绘、震动三档、视角两档、定位三档与捏合缩放、图鉴四分类、会武记录、表演模式、
       应用图标自适应底色。
     · 待真机确认：模拟器两首 mp3 解码不支持（error -38），真机是否出声；震动走反射接口；
-      射线命中方向按 OpenXR 约定推的，若指哪打不中需翻符号。build:
+      射线命中方向按 OpenXR 约定推的，若指哪打不中需翻符号。
+build:
   repo_url: https://github.com/carsonche/paper-jiangshan-spatial
   repo_visibility: public
   commit_sha: "0a2be526039e9053c4fe8e3239e0d438afe4e66b"
