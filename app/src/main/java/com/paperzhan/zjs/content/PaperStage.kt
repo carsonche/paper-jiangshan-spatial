@@ -180,6 +180,9 @@ private class StageRefs {
     var panelShowPlate: ModelEntity? = null
     var uiHidden: Boolean = false
 
+    /** 手牌"教过就收"：看过一次教学、认了手柄按键，斩/御/避/技 四张牌就不再挡视线 */
+    var hintLearned: Boolean = false
+
     /** 表演模式：藏起手牌与提示牌，自动演武，适合录宣传片 */
     var showcase: Boolean = false
 
@@ -451,6 +454,7 @@ fun PaperStage(modifier: Modifier = Modifier) {
             refs.duelWins = refs.prefs?.getInt("duel_wins", 0) ?: 0
             refs.duelIndex = refs.duelWins
             refs.weaponIndex = refs.prefs?.getInt("weapon", -1) ?: -1
+            refs.hintLearned = refs.prefs?.getBoolean("hint_learned", false) ?: false
             if (refs.weaponIndex >= 0) duel.equipWeapon(refs.weaponIndex)
 
             /** 图鉴收集与会武记录：一次写四个集合并回读，换进程不丢 */
@@ -774,6 +778,9 @@ fun PaperStage(modifier: Modifier = Modifier) {
                     refs.screen = Screen.SELECT
                     refs.cards?.showSelect(refs.selected)
                     refs.prefs?.edit()?.putBoolean("tut_done", true)?.apply()
+                    // 教学看完 = 按键认全了：以后进战斗不再摆四张手牌，手柄直接上
+                    refs.hintLearned = true
+                    refs.prefs?.edit()?.putBoolean("hint_learned", true)?.apply()
                     PaperSfx.play("fold", 0.7f, 1.1f)
                 }
             }
@@ -1016,7 +1023,12 @@ fun startChapter(index: Int) {
                     id == "panel" -> {
                         // 熟手收起整个 HUD：提示牌、手牌、右侧 dock 全退场，只剩一颗「显示面板」
                         refs.uiHidden = !refs.uiHidden
-                        if (!refs.uiHidden && refs.screen == Screen.FIGHT) refs.hand?.setVisible(true)
+                        // 主动点「显示面板」= 想把按键提示叫回来，那就把"教过就收"也解除一次
+                        if (!refs.uiHidden) {
+                            refs.hintLearned = false
+                            refs.prefs?.edit()?.putBoolean("hint_learned", false)?.apply()
+                            if (refs.screen == Screen.FIGHT) refs.hand?.setVisible(true)
+                        }
                         PaperSfx.play("fold", 0.7f, 1.06f)
                         android.util.Log.i("PaperStage", "panel hidden=" + refs.uiHidden)
                         return true
@@ -1301,8 +1313,10 @@ fun startChapter(index: Int) {
                         refs.screen != Screen.FIGHT
                     lay(refs.title, plain, 0f, TITLE_Y, PLATE_Z)
                     lay(refs.hint, plain, 0f, HINT_Y, 0.26f)
-                    // 收起面板时手牌一起收：这几张牌是"看按键用"的，熟了就不该挡视线
-                    if (refs.uiHidden && refs.screen == Screen.FIGHT) refs.hand?.setVisible(false)
+                    // 手牌只在战斗里出现，且"学过就收"：看完教学后默认不摆，手柄按键直接接管
+                    if (refs.screen == Screen.FIGHT) {
+                        refs.hand?.setVisible(!refs.uiHidden && !refs.hintLearned)
+                    }
                     if (refs.showcase) {
                         refs.hand?.setVisible(false)
                         refs.cards?.hideAll()
