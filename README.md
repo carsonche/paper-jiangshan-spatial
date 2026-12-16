@@ -1,11 +1,11 @@
-# 纸点江山 · Paper Jiangshan
+﻿# 纸点江山 · Paper Jiangshan
 
 > 折纸为将，以武会友 —— 书桌上的一场纸雕三国
 >
 > PICO Space Program 2026 参赛作品 · 赛道：PICO Spatial（Android Spatial / Kotlin + Spatial SDK）
 
 一座 1.1 米见方的纸雕城池，摆在你面前的桌面上。二十位纸将、六张纸舆图、会武十三场，
-九十分钟内能打完一轮完整的「试探 — 交换 — 破纸 — 绝技 — 决胜」。
+九十秒内能打完一轮完整的「试探 — 交换 — 破纸 — 绝技 — 决胜」。
 
 ## 玩法
 
@@ -44,7 +44,7 @@
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-发行配置见 [`vibelab.yaml`](vibelab.yaml)；评审说明见 [`docs/参赛说明.md`](docs/参赛说明.md)。
+发行配置见 [`vibelab.yaml`](vibelab.yaml)；评审说明见 [`docs/REVIEW-NOTES.md`](docs/REVIEW-NOTES.md)。
 
 ## 目录
 
